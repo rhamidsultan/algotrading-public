@@ -70,6 +70,9 @@ def test_day_by_day_gaps_flags_labels_and_live_apart(tmp_path, monkeypatch):
     f = s["bars"]["1m"]["fills"]
     assert f["matched"] == 2 and f["avg_diff"] == 1.5             # sold 1 cheaper (+1 worse), bought back 2 dearer (+2)
     assert f["stops"]["matched"] == 1 and f["stops"]["avg_diff"] == 2.0
+    tm = s["bars"]["1m"]["trades_match"]                          # trade by trade, next to the fills
+    assert set(tm) >= {"same_trade", "identical", "close", "strike_step", "session_only", "backtest_only"}
+    assert tm["session"] == len([t for d in s["trades"].values() for t in d.get("actual", [])])
     assert rep["totals"]["live"] == {"actual": 300, "bt_1m": 2000.0, "bt_1s": 990.0}
     assert rep["totals"]["paper"]["actual"] == 800
     assert (tmp_path / "compare" / "20261028-160000-abcd.json").exists() and (tmp_path / "compare" / "latest.json").exists()
@@ -178,3 +181,26 @@ def test_a_session_stopped_by_a_live_limit_is_reported_with_its_reason():
     assert dc._halt_kind("Daily loss limit reached (Rs -5,100)") == "daily loss"
     assert dc._halt_kind("Zerodha refused the order BUY 65 X: margin") == "rejected"
     assert dc._halt_kind("Stopped from the dashboard") == "dashboard"
+
+
+def test_trades_matched_one_by_one():
+    """Same strike and side, same entry day; identical = same second, price and quantity; close = within 1 s and
+    10 paise; an unmatched session trade one strike (50) away is counted apart."""
+    def t(contract, entry, price, qty=65, side="SHORT", day="2026-11-12", exit_="15:15:00", exit_price=10.0):
+        return {"day": day, "entry_day": day, "contract": f"NIFTY 17 Nov 26 {contract}", "side": side, "qty": qty,
+                "entry": entry, "exit": exit_, "entry_price": price, "exit_price": exit_price}
+    actual = [t("25350 PE", "09:45:00", 196.8), t("25350 CE", "09:45:00", 217.5), t("25400 CE", "10:00:00", 50.0),
+              t("25300 PE", "11:00:00", 80.0), t("25300 CE", "12:00:00", 70.0, qty=130), t("25500 CE", "13:00:00", 20.0),
+              t("25000 PE", "09:30:00", 40.0, day="2026-11-11")]
+    bt = [t("25350 PE", "09:45:00", 196.8), t("25350 CE", "09:45:01", 217.55), t("25400 CE", "10:00:06", 51.2),
+          t("25350 PE", "11:00:02", 95.0), t("25300 CE", "12:00:00", 70.0, qty=65), t("25000 PE", "09:30:00", 40.0, day="2026-11-12"),
+          t("26000 CE", "14:00:00", 5.0)]
+    m = dc.match_trades(actual, bt)
+    assert (m["session"], m["backtest"], m["same_trade"]) == (7, 7, 4)
+    assert m["identical"] == 1                       # 25350 PE only
+    assert m["close"] == 2                           # + 25350 CE (1 s, 5 paise)
+    assert m["qty_differs"] == 1 and m["exit_identical"] == 4
+    assert m["session_only"] == 3 and m["strike_step"] == 1      # 25300 PE vs the backtest's 25350 PE
+    assert m["backtest_only"] == 3                   # 25350 PE 11:00, 25000 PE on another day, 26000 CE
+    assert m["median_seconds"] == 1 and m["mean_price_diff"] == round((0 + 0.05 + 1.2 + 0) / 4, 2)
+    assert dc.match_trades([], bt)["same_trade"] == 0 and dc.match_trades(actual, [])["session_only"] == 7

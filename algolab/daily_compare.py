@@ -10,7 +10,8 @@ and carries positions across days like any backtest. Then, per session and day:
   gap_1m, gap_1s  backtest minus actual
   flag            a gap above max(Rs 500, 10% of |actual|)
 
-and per session over the period: fills matched with each backtest (same contract and side, nearest in time within
+and per session over the period: its trades against each backtest's (match_trades: same contract and side, then
+identical / within a second and 10 paise / one strike away / only on one side), fills matched with each backtest (same contract and side, nearest in time within
 15 minutes), the average price difference per unit (+ = the session did worse), the same for stop exits alone,
 orders in one but not the other, and labels that explain gaps which are not errors:
 
@@ -133,12 +134,79 @@ def _trade_list(trades) -> list:
     rows = trades.to_dict("records") if isinstance(trades, pd.DataFrame) else list(trades or [])
     out = []
     for t in rows:
-        out.append({"day": pd.Timestamp(t["exit_time"]).date().isoformat(), "contract": str(t["contract"]),
+        out.append({"day": pd.Timestamp(t["exit_time"]).date().isoformat(),
+                    "entry_day": pd.Timestamp(t["entry_time"]).date().isoformat(), "contract": str(t["contract"]),
                     "side": str(t["side"]), "qty": int(t["qty"]), "entry": _hms(t["entry_time"]),
                     "exit": _hms(t["exit_time"]), "entry_price": round(float(t["entry_price"]), 2),
                     "exit_price": round(float(t["exit_price"]), 2), "net": round(float(t["net_pnl"]), 0),
                     "reason": str(t.get("reason") or "")})
     return sorted(out, key=lambda r: (r["day"], r["entry"]))
+
+
+MATCH_SECONDS = 900          # a backtest trade counts as the same trade within 15 minutes of the session's entry
+CLOSE_SECONDS, CLOSE_PRICE = 1, 0.10     # "close": within a second and 10 paise a unit, same quantity
+
+
+def _secs(hms: str) -> int:
+    h, m, s = (int(x) for x in hms.split(":"))
+    return h * 3600 + m * 60 + s
+
+
+def _strike(contract: str):
+    """('09 Nov 26', 23300.0, 'PE') from 'NIFTY 09 Nov 26 23300 PE', or None."""
+    parts = contract.split()
+    try:
+        return " ".join(parts[-5:-2]), float(parts[-2]), parts[-1]
+    except (IndexError, ValueError):
+        return None
+
+
+def match_trades(actual: list, bt: list, step: float = 50.0) -> dict:
+    """Did the backtest take the session's trades: the same contract and side, entered the same day within
+    MATCH_SECONDS, nearest first? Of those: identical (same second, price to the paisa and quantity), close (within
+    CLOSE_SECONDS and CLOSE_PRICE, same quantity), entry seconds apart (median), price apart per unit (mean). Unmatched
+    session trades are split into one strike step away (same expiry, CE/PE and side) and the rest."""
+    used, pairs, unmatched = set(), [], []
+    for p in actual:
+        best, gap = None, None
+        for i, b in enumerate(bt):
+            if i in used or b["contract"] != p["contract"] or b["side"] != p["side"] \
+                    or b.get("entry_day", b["day"]) != p.get("entry_day", p["day"]):
+                continue
+            g = abs(_secs(b["entry"]) - _secs(p["entry"]))
+            if gap is None or g < gap:
+                best, gap = i, g
+        if best is not None and gap <= MATCH_SECONDS:
+            used.add(best)
+            pairs.append((p, bt[best]))
+        else:
+            unmatched.append(p)
+    left = [b for i, b in enumerate(bt) if i not in used]
+
+    def near(p):
+        k = _strike(p["contract"])
+        for b in left:
+            kb = _strike(b["contract"])
+            if k and kb and b["side"] == p["side"] and b.get("entry_day", b["day"]) == p.get("entry_day", p["day"]) \
+                    and kb[0] == k[0] and kb[2] == k[2] and abs(kb[1] - k[1]) == step \
+                    and abs(_secs(b["entry"]) - _secs(p["entry"])) <= MATCH_SECONDS:
+                return True
+        return False
+    dt = sorted(abs(_secs(b["entry"]) - _secs(p["entry"])) for p, b in pairs)
+    dpx = [abs(float(b["entry_price"]) - float(p["entry_price"])) for p, b in pairs]
+    same_q = [(p, b) for p, b in pairs if int(p["qty"]) == int(b["qty"])]
+    return {"session": len(actual), "backtest": len(bt), "same_trade": len(pairs),
+            "identical": sum(1 for p, b in same_q if p["entry"] == b["entry"]
+                             and abs(float(p["entry_price"]) - float(b["entry_price"])) < 0.005),
+            "close": sum(1 for p, b in same_q if abs(_secs(p["entry"]) - _secs(b["entry"])) <= CLOSE_SECONDS
+                         and abs(float(p["entry_price"]) - float(b["entry_price"])) <= CLOSE_PRICE + 1e-9),
+            "exit_identical": sum(1 for p, b in pairs if p["exit"] == b["exit"]
+                                  and abs(float(p["exit_price"]) - float(b["exit_price"])) < 0.005),
+            "qty_differs": len(pairs) - len(same_q),
+            "strike_step": sum(1 for p in unmatched if near(p)),
+            "session_only": len(unmatched), "backtest_only": len(left),
+            "median_seconds": dt[len(dt) // 2] if dt else None,
+            "mean_price_diff": round(sum(dpx) / len(dpx), 2) if dpx else None}
 
 
 def _trade_rows_safe(trades) -> list:
@@ -244,6 +312,9 @@ def compare_session(state: dict, start: date, end: date, cfg: dict, bars=("1m", 
         left = res.metrics.get("Trading days without 1-second bars (left out)" if b == "1s"
                                else "Days without real option prices (left out)", "")
         rep["bars"][b]["missing_days"] = [x.strip() for x in str(left).split(",") if x.strip()]
+    for b in bars:                                  # the session's trades against each backtest's, trade by trade
+        if "bt_" + b in trade_rows and b in rep["bars"]:
+            rep["bars"][b]["trades_match"] = match_trades(trade_rows["actual"], trade_rows["bt_" + b])
     halts = _halts(state, start, end)
     rep["halts"] = halts
     days = sorted(set(actual) | {d for v in bt_days.values() for d in v} | set(halts)
