@@ -50,6 +50,13 @@ def root(tmp_path, monkeypatch):
     return r
 
 
+def _loose():
+    """The settings before strict data (29 Nov): fallbacks to 1-minute, waiting for a tick, the model."""
+    cfg = load_config()
+    cfg["execution"]["strict_data"] = False
+    return cfg
+
+
 def _c(k, right="CE", e=EXPIRY):
     return Contract("NIFTY", e, k, right)
 
@@ -97,7 +104,7 @@ def test_no_fill_on_an_earlier_days_price(root, monkeypatch):
     _write(root, prev, "2026-10-27_25000CE", [(f"{prev} 15:29:00", 60.0, 59.8, 60.2)])
     _full_index(root, day)
     _write(root, day, "2026-10-27_25000CE", [(f"{day} 09:15:40", 80.0, 79.6, 80.4)])
-    feed = Sec1Feed(load_config(), sec1_days())
+    feed = Sec1Feed(_loose(), sec1_days())
     it = iter(feed)
     for t in it:
         if t == datetime(2026, 10, 26, 9, 15, 1):
@@ -162,7 +169,7 @@ def test_strikes_appear_only_once_traded(root):
 
 def test_model_priced_fills_are_counted(root):
     _full_index(root, DAY)
-    res = engine.backtest(load_config(), At(sell="09:20:00"), SEC1_DATASET, DAY, DAY)   # no option recorded at all
+    res = engine.backtest(_loose(), At(sell="09:20:00"), SEC1_DATASET, DAY, DAY)   # no option recorded at all
     assert res.metrics["Fills on 1-second prices"] == "0%" and "model 1" in res.metrics["Fills not at that second's price"]
 
 
@@ -205,3 +212,57 @@ def test_backtest_reports_each_day(root):
     days = []
     engine.backtest(load_config(), At(sell="23:00:00"), SEC1_DATASET, DAY, EXPIRY, progress=lambda n, t: days.append((n, t)))
     assert days == [(1, 2), (2, 2)]
+
+
+
+# ---- strict data (default from 29 Nov): only 1-second prices; an order with no price waits for one ----------
+
+def test_strict_order_waits_for_the_first_tick_and_fills_then_not_before(root):
+    prev = date(2026, 10, 23)
+    _full_index(root, prev)
+    _write(root, prev, "2026-10-27_25000CE", [(f"{prev} 15:29:00", 60.0, 59.8, 60.2)])
+    _full_index(root, DAY)
+    _write(root, DAY, "2026-10-27_25000CE", [(f"{DAY} 09:21:40", 80.0, 79.6, 80.4), (f"{DAY} 09:30:00", 75.0, 74.8, 75.2)])
+    res = engine.backtest(load_config(), At(sell="09:20:00"), SEC1_DATASET, DAY, DAY)
+    f = res.fills[res.fills.source != "settlement"]
+    assert list(f.side) == ["SELL"] and f.price.iloc[0] == 79.6          # the bid of the first tick, known at 09:21:41
+    assert str(f.time.iloc[0]) == f"{DAY} 09:21:41"                        # filled then, not at 09:20:00 (no lookahead)
+    assert "waiting 101 s" in f.reason.iloc[0]
+    assert res.metrics["Orders that waited for a price"] == 1
+    assert res.metrics["Data used"].startswith("only NIFTY 1-second bars")
+    assert "Fills not at that second's price" not in res.metrics            # no 1-minute / model fill
+
+
+def test_strict_no_price_at_all_never_fills_and_uses_no_model(root):
+    _full_index(root, DAY)
+    res = engine.backtest(load_config(), At(sell="09:20:00"), SEC1_DATASET, DAY, DAY)   # no option recorded at all
+    assert res.fills.empty or (res.fills.source == "settlement").all()
+    assert res.metrics["Orders that waited for a price"] == 1
+    assert res.metrics["  still waiting at the end"] == 1
+
+
+def test_strict_close_before_the_entry_filled_cancels_it(root):
+    _full_index(root, DAY)
+    _write(root, DAY, "2026-10-27_25000CE", [(f"{DAY} 11:00:00", 80.0, 79.6, 80.4)])
+
+    class InOut(Strategy):
+        name = "t_inout"
+
+        def on_bar(self, ctx):
+            hm, c = ctx.now.strftime("%H:%M:%S"), ctx.option(EXPIRY, 25000, "CE")
+            if hm == "09:20:00":
+                ctx.sell(c, 1, "in")
+            elif hm == "10:00:00":
+                ctx.buy(c, 1, "out")              # the strategy believes it is short; the entry never filled
+    res = engine.backtest(load_config(), InOut(), SEC1_DATASET, DAY, DAY)
+    assert res.fills.empty and res.metrics["  cancelled (closed before filling)"] == 1
+
+
+def test_strict_conservative_fills_come_n_seconds_later(root):
+    _full_index(root, DAY)
+    _write(root, DAY, "2026-10-27_25000CE", [(f"{DAY} 09:15:02", 80.0, 79.5, 80.5), (f"{DAY} 09:20:30", 85.0, 84.5, 85.5)])
+    cfg = load_config()
+    cfg["execution"]["fill_delay_seconds"] = 60
+    res = engine.backtest(cfg, At(sell="09:20:00"), SEC1_DATASET, DAY, DAY)
+    f = res.fills[res.fills.source != "settlement"]
+    assert str(f.time.iloc[0]) == f"{DAY} 09:21:00" and f.price.iloc[0] == 84.5    # the bid known 60 s later

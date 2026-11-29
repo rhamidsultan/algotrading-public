@@ -177,6 +177,11 @@ class Sec1Feed(Feed):
                  index_close=None, progress=None):
         super().__init__(cfg)
         self._progress = progress                  # callable(day number, days): the job's "day N of M"
+        ex = cfg.get("execution", {}) or {}
+        # strict data (default): prices only from these 1-second bars; an order with no price yet waits for one
+        # (engine.Context resting orders) instead of taking a 1-minute, earlier-day or model price
+        self.strict = bool(ex.get("strict_data", True))
+        self.rest_seconds = float(ex.get("fill_delay_seconds", 0) or 0)   # "Fills: conservative": fill N s later
         self._first: dict = {}                     # (day, name) -> first second with a row (listed_strikes)
         self.root = root or _root()
         self.store = store
@@ -309,7 +314,7 @@ class Sec1Feed(Feed):
         if i is not None:
             self.price_stats["sec1"] += 1
             return self._today(c, i, s)
-        px = self.store.price(c, self.now, stale_ok=True) if self.store is not None else None
+        px = self.store.price(c, self.now, stale_ok=True) if self.store is not None and not self.strict else None
         if px is not None:                                                  # today's 1-minute price
             self.price_stats["minute"] += 1
             return Quote(float(px), None, None, "market")
@@ -318,13 +323,22 @@ class Sec1Feed(Feed):
             if p is not None and len(p.last):
                 self.price_stats["previous_day"] += 1
                 return Quote(float(p.last[-1]), None, None, "previous_day")
-        self.price_stats["model"] += 1
         self._note(c)
+        if self.strict:                            # no price in the data set at all: unknown (held legs at cost)
+            self.price_stats["none"] = self.price_stats.get("none", 0) + 1
+            return Quote(float("nan"), None, None, "none")
+        self.price_stats["model"] += 1
         return self.model_quote(c)
 
-    def fill_quote(self, c: Contract) -> Quote:
-        """The price an order gets: that second's bid / ask; before the contract's first tick today, the first tick
-        within 15 minutes (the order waits), else today's 1-minute price, else the model. Never an earlier day's."""
+    def reference_price(self, c: Contract) -> float:
+        """The price shown for an order that waits: its last price in these bars (today, else an earlier day)."""
+        q = self.quote(c)
+        return float(q.last) if q.last is not None else float("nan")
+
+    def fill_quote(self, c: Contract) -> Quote | None:
+        """The price an order gets: that second's bid / ask. Strict data: None when the contract has no 1-second
+        price yet today (the order waits for one: engine.Context). Otherwise, as before strict data: the first
+        tick within 15 minutes, else today's 1-minute price, else the model. Never an earlier day's."""
         day = self.now.date()
         s = self._get(day, self._name(c))
         if s is not None:
@@ -332,6 +346,9 @@ class Sec1Feed(Feed):
             if i is not None:
                 self.fill_stats["sec1"] += 1
                 return self._today(c, i, s)
+        if self.strict:
+            return None
+        if s is not None:
             j = s.next_row(self._sec)
             if j is not None and s.secs[j] - self._sec <= WAIT_FOR_TICK_S:
                 self.fill_stats["waited_for_tick"] += 1
@@ -369,6 +386,10 @@ def price_metrics(res, feed: Sec1Feed) -> None:
     fs = feed.fill_stats
     fills = sum(fs.values())
     res.metrics["Price data"] = "1-second bars recorded from Zerodha's stream"
+    if getattr(feed, "strict", False):
+        res.metrics["Data used"] = "only NIFTY 1-second bars (no 1-minute, earlier-day or model prices for fills)"
+        if feed.price_stats.get("none"):
+            res.metrics["Legs valued at cost (no price in the data set)"] = feed.price_stats["none"]
     if fills:
         res.metrics["Fills on 1-second prices"] = f"{(fs['sec1'] + fs['waited_for_tick']) / fills * 100:.0f}%"
         other = {k: v for k, v in fs.items() if k != "sec1" and v}
