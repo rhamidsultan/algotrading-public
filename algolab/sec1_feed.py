@@ -39,6 +39,7 @@ SEC1_DATASET = "NIFTY_1second"
 OPEN_S, CLOSE_S = 9 * 3600 + 15 * 60, 15 * 3600 + 30 * 60      # 09:15:00 .. 15:30:00 inclusive (seconds of the day)
 FULL_DAY_UNTIL = 15 * 3600 + 25 * 60                            # a day whose index rows end earlier is partial
 MAX_GAP_S = 600                                                 # ...or that has no index row for this long
+PAUSE_AFTER_S = 120     # replayed partial days: no index row for this long = a gap; the strategy waits for prices
 WAIT_FOR_TICK_S = 15 * 60                                       # an order waits this long for a first tick today
 
 
@@ -189,6 +190,22 @@ def daily_closes(days: list, root: Path | None = None) -> dict:
     return out
 
 
+def _describe_partial(spot) -> str:
+    secs = spot.secs[(spot.secs >= OPEN_S) & (spot.secs <= CLOSE_S)]
+    hm = lambda x: f"{int(x) // 3600:02d}:{int(x) % 3600 // 60:02d}"  # noqa: E731
+    if not len(secs):
+        return "no index bars in hours"
+    out = []
+    if secs[0] - OPEN_S > MAX_GAP_S:
+        out.append(f"recording started {hm(secs[0])}")
+    edges = np.diff(secs)
+    for k in np.nonzero(edges > MAX_GAP_S)[0][:3]:
+        out.append(f"no prices {hm(secs[k])}-{hm(secs[k + 1])}")
+    if secs[-1] < FULL_DAY_UNTIL:
+        out.append(f"recording ended {hm(secs[-1])}")
+    return "; ".join(out) + ": replayed, strategy paused without prices"
+
+
 class Sec1Feed(Feed):
     gives_day_ohlc = True
 
@@ -211,14 +228,25 @@ class Sec1Feed(Feed):
         self.fill_stats = {"sec1": 0, "waited_for_tick": 0, "minute": 0, "model": 0}
         self.missing: list = []
         self.skipped_days: list = []               # "YYYY-MM-DD (why)"
+        # partial days (late start, gap, early end) are replayed with the strategy paused while there are no prices
+        self.replay_partial = bool(ex.get("replay_partial_days", True))
+        self.partial_days: list = []               # "YYYY-MM-DD (what happened)"
+        self._ended_early: set = set()
+        self.in_gap = False
         self.late_settled: list = []
         self.spot, self.vix, self.now = float("nan"), None, None
         self._cache: dict = {}
         self._sec = 0
         self.days = []
-        for d in days:                              # partial days are left out like missing ones
-            why = day_problem(self._get(d, "NIFTY"))
-            if why:
+        for d in days:                              # partial days: replayed (default) or left out like missing ones
+            sp = self._get(d, "NIFTY")
+            why = day_problem(sp)
+            if why and self.replay_partial and sp is not None and len(sp.secs):
+                self.partial_days.append(f"{d} ({_describe_partial(sp)})")
+                if why.startswith("recording ended"):
+                    self._ended_early.add(d)
+                self.days.append(d)
+            elif why:
                 self.skipped_days.append(f"{d} ({why})")
             else:
                 self.days.append(d)
@@ -276,6 +304,7 @@ class Sec1Feed(Feed):
                 self._sec = s
                 self.now = base + timedelta(seconds=s)
                 self.spot = float(spot.last[i])
+                self.in_gap = bool(s - int(spot.secs[i]) > PAUSE_AFTER_S)   # no index price for over 2 minutes
                 if vix is not None:
                     j = vix.known(s)
                     self.vix = float(vix.last[j]) if j is not None else self.vix
@@ -283,6 +312,16 @@ class Sec1Feed(Feed):
                 yield self.now
             self._series = {k: v for k, v in self._series.items() if k[0] >= day}   # free earlier days
             self._first = {k: v for k, v in self._first.items() if k[0] >= day}
+
+    def expiry_close(self, day: date):
+        """The index close to settle legs expiring on a replayed day whose recording ended early (as for a day
+        not replayed: the 1-minute set's close), else None (the replayed close stands)."""
+        if day in self._ended_early and self._index_close:
+            px = self._index_close(day)
+            if px:
+                self.late_settled.append(f"{day} at {px:,.2f} (1-minute close; recording ended early)")
+            return px
+        return None
 
     def settle_spot(self, expiry: date):
         """The index close for legs expiring on a day that was not replayed (Stepper's late settlement)."""
@@ -421,6 +460,8 @@ def price_metrics(res, feed: Sec1Feed) -> None:
             f"1-minute {ps['minute']:,} · earlier day {ps['previous_day']:,} · model {ps['model']:,}")
     if feed.skipped_days:
         res.metrics["Recorded days left out (partial)"] = "; ".join(feed.skipped_days)
+    if getattr(feed, "partial_days", None):
+        res.metrics["Partial days replayed"] = "; ".join(feed.partial_days)
     if feed.late_settled:
         res.metrics["Expiries settled on a day not replayed"] = "; ".join(feed.late_settled)
     if feed.missing:
