@@ -14,7 +14,8 @@ expiring that day included. Contracts saved:
   - the far put wing (`collect.puts_below` strikes below the money, default 30);
   - every option recorded that day in data/sec1/<today>/ (the 1-second band and every option a session used).
 A contract already saved is topped up from its last saved day; a new one gets the whole history Zerodha has.
-`run.py option-candles --backfill` does the same for every listed weekly expiry within `--weeks` (default 6).
+The first evening (no candles saved yet) does the same for every listed weekly expiry within 6 weeks, by itself;
+`run.py option-candles --backfill` does it on demand.
 """
 from __future__ import annotations
 
@@ -114,6 +115,8 @@ def collect(kite, cfg: dict | None = None, today: date | None = None, backfill: 
     cfg = cfg or load_config()
     today = today or ist_now().date()
     und = cfg["market"]["underlying"]
+    first = not any((root / und).glob("*/*.csv")) if (root / und).is_dir() else True
+    backfill = backfill or first            # the first evening saves every listed weekly expiry (no manual step)
     chain = _retry(lambda: option_chain(kite, und))
     spot = float(_retry(lambda: kite.quote([SPOT_SYMBOL]))[SPOT_SYMBOL]["last_price"])
     rows = wanted(chain, spot, cfg, today, recorded_today(today, sec1_root), backfill=backfill, weeks=weeks)
@@ -134,7 +137,7 @@ def collect(kite, cfg: dict | None = None, today: date | None = None, backfill: 
             saved += 1
         if progress:
             progress(n, len(rows))
-    out = f"option 1-minute candles: {saved} of {len(rows)} contracts saved"
+    out = f"option 1-minute candles: {saved} of {len(rows)} contracts saved" + (" (first run: all listed weeklies)" if first else "")
     if failed:
         out += f" (failed after retries: {', '.join(failed[:5])}{'…' if len(failed) > 5 else ''})"
     return out

@@ -64,7 +64,7 @@ def test_collect_saves_ohlcv_oi_tops_up_and_the_backtest_reads_it(tmp_path, monk
     cfg = load_config()
     fk = FakeKite()
     out = oc.collect(fk, cfg, today=TODAY, root=tmp_path / "options_1min", sec1_root=tmp_path / "sec1")
-    assert out.startswith("option 1-minute candles: 122 of 122 contracts saved")
+    assert out.startswith("option 1-minute candles: 122 of 122 contracts saved") and "first run" in out   # backfill
     p = oc.path("NIFTY", EXP1, 26000, "CE", tmp_path / "options_1min")
     df = pd.read_csv(p)
     assert list(df.columns) == oc.COLUMNS and len(df) == 3
@@ -72,7 +72,8 @@ def test_collect_saves_ohlcv_oi_tops_up_and_the_backtest_reads_it(tmp_path, monk
                                     "volume": 650, "oi": 13000}
     assert all(a == TODAY - timedelta(days=oc.HISTORY_DAYS) for _, a, _ in fk.calls)   # new: all the history there is
     fk2 = FakeKite()                                             # next evening: from the last saved day only
-    oc.collect(fk2, cfg, today=TODAY + timedelta(days=1), root=tmp_path / "options_1min", sec1_root=tmp_path / "sec1")
+    out2 = oc.collect(fk2, cfg, today=TODAY + timedelta(days=1), root=tmp_path / "options_1min", sec1_root=tmp_path / "sec1")
+    assert "first run" not in out2
     assert all(a == TODAY for _, a, _ in fk2.calls)
     assert len(pd.read_csv(p)) == 6
     store = OptionStore("NIFTY", root=tmp_path / "options")     # OptionStore reads the candles' closes
