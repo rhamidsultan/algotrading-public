@@ -90,7 +90,8 @@ class RegimeFilter:
         own record. One that would put NIFTY more than MAX_PLAUSIBLE_GAP % away is a bad reading and not used
         (20 Nov: "+11.94%"); the filter is then skipped for that check and the log says why, once."""
         spot = getattr(ctx, "spot", None)
-        for val, src in ((getattr(ctx, "prev_close", None), "Zerodha"), (self.prev_close(), "this session's record")):
+        exchange = "this data set" if getattr(getattr(ctx, "feed", None), "daily", None) is not None else "Zerodha"
+        for val, src in ((getattr(ctx, "prev_close", None), exchange), (self.prev_close(), "this session's record")):
             if not val:
                 continue
             if spot and abs((spot / val - 1) * 100) > self.MAX_PLAUSIBLE_GAP:
@@ -114,23 +115,31 @@ class RegimeFilter:
         return math.sqrt(var * 252) * 100
 
     def check(self, ctx, p, until: date | None = None) -> str | None:
-        """None if an entry is allowed now, otherwise the reason it is not."""
+        """None if an entry is allowed now, otherwise the reason it is not. In a backtest whose data set lacks the
+        previous trading day (prev_close_missing), the checks against yesterday (gap, VIX spike) are skipped that day."""
         vix = ctx.vix if ctx.vix and ctx.vix == ctx.vix else None
         missing = []
+        no_yesterday = bool(getattr(ctx, "prev_close_missing", False))
+        if no_yesterday:
+            day = ctx.now.date().isoformat()
+            if getattr(self, "_told_missing", None) != day:
+                self._told_missing = day
+                ctx.log("Day filters: the previous trading day is not in this data set, so the gap and VIX-spike "
+                        "checks are skipped today")
         if vix is not None:
             if p.vix_min > 0 and vix < p.vix_min:
                 return f"VIX {vix:.1f} below {p.vix_min:g} (thin premium)"
             if p.vix_max > 0 and vix > p.vix_max:
                 return f"VIX {vix:.1f} above {p.vix_max:g}"
             prev_vix = getattr(ctx, "prev_vix_close", None) or (self.days[-1][2] if self.days else None)
-            if p.vix_spike_pct > 0:
+            if p.vix_spike_pct > 0 and not no_yesterday:
                 if prev_vix:
                     if (vix / prev_vix - 1) * 100 > p.vix_spike_pct:
                         return f"VIX up {(vix / prev_vix - 1) * 100:.0f}% on the day"
                 else:
                     missing.append("VIX spike")
         prev, src = self._usable_close(ctx)
-        if p.gap_pct > 0:
+        if p.gap_pct > 0 and not no_yesterday:
             if prev:
                 move = (ctx.spot / prev - 1) * 100
                 if abs(move) > p.gap_pct:
