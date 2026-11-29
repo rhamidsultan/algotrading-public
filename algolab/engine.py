@@ -20,6 +20,10 @@ class Context:
         self.feed, self.broker, self.logs = feed, broker, logs
         self.strategy = strategy
         self._why_cache = (None, None)
+        # orders waiting for a price in the selected data set (strict data: feed.fill_quote gives None): filled at
+        # the first moment the set has one, at that price and time (no lookahead); see _order and fill_resting
+        self.resting: list = []
+        self.resting_stats = {"orders": 0, "filled": 0, "cancelled": 0, "unfilled": 0, "wait_s": 0.0, "max_wait_s": 0.0}
 
     # market
     @property
@@ -158,11 +162,70 @@ class Context:
         size = getattr(self.feed, "check_size", None)
         if size:
             size(contract, qty)
-        fill = self.broker.execute(self.now, contract, side, qty, fq(contract) if fq else self.feed.quote(contract), reason, group)
+        delay = float(getattr(self.feed, "rest_seconds", 0) or 0)     # 1-second "Fills: conservative": N s later
+        q = None if delay else (fq(contract) if fq else self.feed.quote(contract))
+        mine = [r for r in self.resting if r["contract"] == contract]
+        if mine and q is not None:
+            self.fill_resting(only=contract)                 # its earlier order fills first, at this moment's price
+            mine = [r for r in self.resting if r["contract"] == contract]
+        if q is None or mine:
+            return self._rest(contract, side, qty, reason, group, note, mine, delay)
+        fill = self.broker.execute(self.now, contract, side, qty, q, reason, group)
         if not fill.note:
             fill.note = note
         self.log(f"{side} {qty} {contract.label} @ {fill.price:.2f}" + (f" ({reason})" if reason else ""))
         return fill
+
+    def _rest(self, contract, side, qty, reason, group, note, mine, delay: float = 0.0) -> Fill:
+        """No price for `contract` in the selected data set now: the order waits (fill_resting). An order the other
+        way on a contract that still has a resting order cancels against it (a close before the entry filled)."""
+        for r in mine:
+            if r["side"] != side and r["qty"] == qty:
+                self.resting.remove(r)
+                self.resting_stats["cancelled"] += 1
+                self.log(f"Cancelled waiting {r['side']} {qty} {contract.label}: closed before it filled ({reason})")
+                return Fill(self.now, contract.label, side, qty, r["shown"], 0.0, f"{reason} (cancelled the waiting order)",
+                            group, "cancelled", note)
+        shown = getattr(self.feed, "reference_price", lambda c: float("nan"))(contract)
+        self.resting.append({"contract": contract, "side": side, "qty": qty, "reason": reason, "group": group,
+                             "note": note, "placed": self.now, "shown": shown,
+                             "ready_at": self.now + timedelta(seconds=delay) if delay else None})
+        if delay:
+            self.resting_stats["delayed"] = self.resting_stats.get("delayed", 0) + 1
+            return Fill(self.now, contract.label, side, qty, shown, 0.0, f"{reason} (fills {delay:.0f} s later)", group,
+                        "waiting", note)
+        self.resting_stats["orders"] += 1
+        self.log(f"{side} {qty} {contract.label} waits for a price ({reason or 'order'}): none in the data set yet")
+        return Fill(self.now, contract.label, side, qty, shown, 0.0, f"{reason} (waiting for a price)", group, "waiting", note)
+
+    def fill_resting(self, only=None) -> int:
+        """Fill waiting orders the data set now has a price for (or just `only`'s). Returns how many filled."""
+        if not self.resting:
+            return 0
+        fq = getattr(self.feed, "fill_quote", None)
+        n = 0
+        for r in list(self.resting):
+            if only is not None and r["contract"] != only:
+                continue
+            if r.get("ready_at") is not None and self.now < r["ready_at"]:
+                continue
+            q = fq(r["contract"]) if fq else None
+            if q is None:
+                continue
+            self.resting.remove(r)
+            waited = (self.now - r["placed"]).total_seconds()
+            st = self.resting_stats
+            if r.get("ready_at") is None:
+                st["filled"] += 1
+                st["wait_s"] += waited
+                st["max_wait_s"] = max(st["max_wait_s"], waited)
+            why = r["reason"] if r.get("ready_at") is not None and self.now == r["ready_at"] else \
+                f"{r['reason']} (filled after waiting {waited:.0f} s)"
+            f = self.broker.execute(self.now, r["contract"], r["side"], r["qty"], q, why, r["group"])
+            f.note = r["note"]
+            self.log(f"{r['side']} {r['qty']} {r['contract'].label} @ {f.price:.2f} after waiting {waited:.0f} s")
+            n += 1
+        return n
 
     def _margin_ok(self, contract, signed_qty: int, reason: str) -> bool:
         """Estimated margin after this order against the account's equity (account.margin.check: warn counts the
@@ -173,7 +236,7 @@ class Context:
         from .margin_est import positions_margin, settings
         need = positions_margin(self.broker, self.feed.quote, self.spot, cfg, extra=(contract, signed_qty))
         have = self.equity
-        if need <= have:
+        if not (need == need and have == have) or need <= have:     # a leg with no price yet: not refused for it
             return True
         st = margin_stats(self.broker)
         st["over"] += 1
@@ -277,6 +340,13 @@ class Stepper:
                 if f is not None:
                     f.note = f"NIFTY {feed.spot:,.1f} at the close · intrinsic value {f.price:,.2f}"
                 ctx.log(f"Settled {c.label} at expiry @ {f.price:.2f}")
+        if ctx.resting:
+            for r in list(ctx.resting):                  # an order still waiting when its contract expired: never filled
+                if now.date() > r["contract"].expiry or (now.date() == r["contract"].expiry and now.time() >= SETTLE_TIME):
+                    ctx.resting.remove(r)
+                    ctx.resting_stats["unfilled"] += 1
+                    ctx.log(f"Never filled: {r['side']} {r['qty']} {r['contract'].label} ({r['reason']}): no price before expiry")
+            ctx.fill_resting()
         resting = self.risk.check(ctx) if self.risk is not None else False   # Orders & stops (algolab/risk.py)
         if not resting:
             self.strategy.on_bar(ctx)
@@ -298,8 +368,22 @@ class Stepper:
             self.after_bar(ctx, point)
 
 
+def resting_metrics(res, st: dict) -> None:
+    """Orders that waited for a price in the data set (strict data), in the result's figures."""
+    if st.get("orders"):
+        res.metrics["Orders that waited for a price"] = st["orders"]
+        res.metrics["  filled after waiting (avg / max s)"] = (
+            f"{st['filled']} ({st['wait_s'] / max(1, st['filled']):.0f} / {st['max_wait_s']:.0f})")
+        if st.get("cancelled"):
+            res.metrics["  cancelled (closed before filling)"] = st["cancelled"]
+        if st.get("unfilled"):
+            res.metrics["  never filled (no price before expiry)"] = st["unfilled"]
+        if st.get("still_waiting"):
+            res.metrics["  still waiting at the end"] = st["still_waiting"]
+
+
 def run(feed, strategy, broker: PaperBroker, logs: list | None = None, after_bar=None, risk=None,
-        not_before: dict | None = None) -> list:
+        not_before: dict | None = None, resting_out: dict | None = None) -> list:
     """Drive `strategy` over `feed`. Returns the equity curve as (time, equity, spot) rows. `risk`: Orders & stops.
     `not_before`: {date: time} to start each of those days later (see Stepper)."""
     from .stopping import check as stop_check
@@ -310,6 +394,9 @@ def run(feed, strategy, broker: PaperBroker, logs: list | None = None, after_bar
             last_day = now.date()
             stop_check()
         stepper.step(now)
+    if resting_out is not None:
+        resting_out.update(stepper.ctx.resting_stats)
+        resting_out["still_waiting"] = len(stepper.ctx.resting)
     return stepper.curve
 
 
@@ -502,9 +589,11 @@ def backtest_sec1(cfg: dict, strategy, start=None, end=None, risk=None, not_befo
     broker = make_broker(cfg)
     logs: list = []
     risk = risk if risk is not None else cfg.get("risk")
-    curve = run(feed, strategy, broker, logs, risk=risk or None, not_before=not_before)
+    stats: dict = {}
+    curve = run(feed, strategy, broker, logs, risk=risk or None, not_before=not_before, resting_out=stats)
     res = build_result(broker, curve, logs)
     res.metrics["Fills"] = "best bid / ask known at that second (as paper)"
+    resting_metrics(res, stats)
     sec1_price_metrics(res, feed)
     if gaps:
         res.metrics["Trading days without 1-second bars (left out)"] = ", ".join(str(d) for d in gaps)

@@ -147,7 +147,13 @@ class PaperBroker:
         return self.realized_gross - self.total_costs
 
     def unrealized(self, quote_fn) -> float:
-        return sum((quote_fn(c).last - p.avg_price) * p.qty for c, p in self.positions.items())
+        """Open legs at their last price; a leg with no price at all in the data set (strict data) counts at cost."""
+        out = 0.0
+        for c, p in self.positions.items():
+            last = quote_fn(c).last
+            if last is not None and last == last:
+                out += (last - p.avg_price) * p.qty
+        return out
 
     def equity(self, quote_fn) -> float:
         return self.capital + self.net_realized + self.unrealized(quote_fn)
