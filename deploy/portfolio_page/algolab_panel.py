@@ -7825,6 +7825,15 @@ const HALT_KIND = {"max lots": "max lots", "orders per day": "orders per day", "
   "rejected": "order rejected", "positions differ": "positions differ from Zerodha", "dashboard": "stopped from the dashboard"};
 let REP = null, VIEW = {};
 
+// trade by trade: did the backtest take the same strike, side, second, price and quantity?
+function tradesLine(b, m) {
+  if (!m || !m.session) return "";
+  const pc = n => `${n} (${Math.round(n / m.session * 100)}%)`;
+  return `<span>${b} trades: of ${m.session} in the session, ${pc(m.same_trade)} same strike and side · ${pc(m.identical)} identical (same second, price, quantity) · ${pc(m.close)} within 1 s and ₹0.10`
+    + `${m.median_seconds != null ? ` · median ${m.median_seconds} s apart` : ""}${m.qty_differs ? ` · ${m.qty_differs} other quantity` : ""}`
+    + ` · only in session ${m.session_only}${m.strike_step ? ` (${m.strike_step} one strike away)` : ""} · only in backtest ${m.backtest_only}</span>`;
+}
+
 function fillsLine(b, f) {
   if (!f) return "";
   const diff = f.avg_diff == null ? "–" : `${f.avg_diff > 0 ? "+" : ""}${f.avg_diff.toFixed(2)}/unit${f.avg_diff_pct != null ? ` (${f.avg_diff_pct}%)` : ""}`;
@@ -7925,6 +7934,7 @@ function sessionCard(s, i, bars) {
         <button type="button" class="seg2 ${v.mode === "fills" ? "on" : ""}" data-s="${i}" data-act="fills">Fill prices</button>
         <span class="sub right">${f ? `Fills matched ${f.matched} · only in backtest ${f.backtest_only} · only in session ${f.paper_only}` : ""}</span></div>
       ${v.mode === "legs" ? legsTable(s, v.day, bars) : fillsTable(s, v.day, bars)}
+      <div class="sub">${bars.map(b => tradesLine(b, (s.bars[b] || {}).trades_match)).filter(Boolean).join("<br>")}</div>
       <div class="sub">${bars.map(b => fillsLine(b, (s.bars[b] || {}).fills)).filter(Boolean).join("<br>")}</div>
       <div class="sub">Entries can be seconds apart: a strategy acts on its own clock, counted from when each run started.</div>`;
   }
