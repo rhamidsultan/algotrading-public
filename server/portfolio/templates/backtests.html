@@ -316,11 +316,43 @@ async function loadSweeps() {
   fillStrats();
   renderSweeps();
 }
+// one sweep run on several data sets (a group): is each set's best the same settings, and is it at least in the
+// others' top 3? Returns {same, differ: keys whose best value differs, near: each best is in every other top 3}
+function sweepAgree(xs) {
+  const tops = xs.map(x => x.top || []), bests = tops.map(t => t[0]).filter(Boolean);
+  if (bests.length < 2 || bests.length < xs.length) return null;
+  const same = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
+  const keys = Object.keys(bests[0]), differ = keys.filter(k => bests.some(b => b[k] !== bests[0][k]));
+  const near = bests.every((b, i) => tops.every((t, j) => i === j || t.some(r => same(r, b))));
+  return {same: !differ.length, differ, near};
+}
+const setting = t => Object.entries(t || {}).map(([k, v]) => `${k} ${v}`).join(", ");
+function sweepGroup(xs) {
+  const a = sweepAgree(xs), x0 = xs[0];
+  const say = !a ? "Not all of them finished, so they cannot be compared yet."
+    : a.same ? "Best settings agree on every data set."
+    : `Best settings differ (${a.differ.map(esc).join(", ")})${a.near ? ", but each set's best is in the others' top 3." : "; none is in all the others' top 3: treat them with doubt."}`;
+  return `<div class="swg" style="border:1px solid var(--line,#ddd);border-radius:10px;padding:6px 8px;margin:6px 0">
+    <div class="nm">${esc(KIND(x0))} · ${esc(title(x0.strategy))} <small>on ${xs.length} data sets · ${esc(period({from: x0.from, to: x0.to}))}</small></div>
+    <div class="${a && (a.same || a.near) ? "up" : "down"}" style="font-size:13px;margin:2px 0 4px">${say}</div>
+    ${xs.map(x => `<div class="sw" data-open="${esc(x.id)}">
+      <span><span class="nm"><span class="tag" title="Data set">${esc(dsTag(x.dataset))}</span></span>
+        <small>${x.status === "failed" ? `<span class="down">${esc(x.message || "Failed")}</span>` : x.top && x.top.length ? "Best: " + esc(setting(x.top[0])) : esc(x.status)}</small></span>
+      <span class="${x.best != null ? cls(x.best) : ""}">${x.best != null ? mag(x.best) : ""}</span>
+      <span><button class="del" type="button" data-job="${esc(x.id)}" title="Delete">${icon("trash", "Delete")}</button></span></div>`).join("")}</div>`;
+}
 function renderSweeps() {
-  const list = sweepJobs.filter(x => !strat || x.strategy === strat);
+  const all = sweepJobs.filter(x => !strat || x.strategy === strat);
+  // the sweeps of one group are shown together, where the first of them would be
+  const groups = {}, list = [];
+  for (const x of all) {
+    if (x.group && x.kind === "sweep") { if (!groups[x.group]) { groups[x.group] = []; list.push(groups[x.group]); } groups[x.group].push(x); }
+    else list.push(x);
+  }
   $("swCard").classList.toggle("hide", !list.length);
   $("swCnt").textContent = list.length || "";
   $("sweeps").innerHTML = list.map(x => {
+    if (Array.isArray(x)) { if (x.length > 1) return sweepGroup(x); x = x[0]; }
     const best = x.best, failed = x.status === "failed";
     return `<div class="sw" data-open="${x.kind === "sweep" ? esc(x.id) : ""}">
       <span><span class="nm">${esc(KIND(x))} · ${esc(title(x.strategy))}</span>
