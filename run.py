@@ -69,6 +69,10 @@ def main() -> None:
     la.add_argument("--once", action="store_true")
     co = sub.add_parser("collect", help="server: store today's NIFTY and option prices (run after the close)")
     co.add_argument("--plan", action="store_true", help="only show which option contracts would be stored")
+    oc = sub.add_parser("option-candles", help="server: save Zerodha 1-minute option candles (OHLC, volume, OI) "
+                                                "before the contracts expire (also part of collect)")
+    oc.add_argument("--backfill", action="store_true", help="every listed weekly expiry within --weeks")
+    oc.add_argument("--weeks", type=int, default=6)
     cp = sub.add_parser("compare", help="paper / shadow / live vs 1-minute and 1-second backtests, day by day")
     cp.add_argument("--from", dest="start", required=True)
     cp.add_argument("--to", dest="end", required=True)
@@ -319,6 +323,10 @@ def main() -> None:
         from algolab import paper_report
         out = paper_report.weekly(cfg, days=args.days)
         print(f"{len(out['sessions'])} session(s) compared, {out['from']} to {out['to']}: {paper_report.OUT}")
+    elif args.cmd == "option-candles":
+        from algolab import kite, option_candles
+        print(option_candles.collect(kite.client(timeout=30), cfg, backfill=args.backfill, weeks=args.weeks,
+                                     progress=lambda n, t: print(f"  {n}/{t}", end="\r", flush=True)))
     elif args.cmd == "collect":
         from algolab import kite
         from algolab.config import DATA

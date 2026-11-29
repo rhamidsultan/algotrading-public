@@ -190,7 +190,8 @@ def client(timeout: int | None = None):
 
 
 # ---- history -----------------------------------------------------------
-def fetch_candles(kite, token: int, start: date, end: date, interval: str) -> pd.DataFrame:
+def fetch_candles(kite, token: int, start: date, end: date, interval: str, extra: bool = False) -> pd.DataFrame:
+    """Zerodha candles: datetime (bar start), open, high, low, close; with `extra` also volume and open interest."""
     if interval not in INTERVALS:
         raise KiteError(f"Unknown interval '{interval}'. Use one of: {', '.join(INTERVALS)}")
     span = timedelta(days=INTERVALS[interval][1] - 1)
@@ -198,14 +199,21 @@ def fetch_candles(kite, token: int, start: date, end: date, interval: str) -> pd
     while cur <= end:
         to = min(cur + span, end)
         a, b = datetime.combine(cur, datetime.min.time()), datetime.combine(to, datetime.max.time().replace(microsecond=0))
-        rows += _retry(lambda: kite.historical_data(token, a, b, interval))
+        if extra:
+            rows += _retry(lambda: kite.historical_data(token, a, b, interval, oi=True))
+        else:
+            rows += _retry(lambda: kite.historical_data(token, a, b, interval))
         cur = to + timedelta(days=1)
         _time.sleep(0.35)  # stay under 3 requests/second
+    cols = ["datetime", "open", "high", "low", "close"] + (["volume", "oi"] if extra else [])
     df = pd.DataFrame(rows)
     if df.empty:
-        return pd.DataFrame(columns=["datetime", "open", "high", "low", "close"])
+        return pd.DataFrame(columns=cols)
     df["datetime"] = [d.replace(tzinfo=None) if hasattr(d, "tzinfo") else d for d in df["date"]]
-    return df[["datetime", "open", "high", "low", "close"]].drop_duplicates("datetime")
+    for c in cols:
+        if c not in df:
+            df[c] = float("nan")
+    return df[cols].drop_duplicates("datetime")
 
 
 def index_tokens(kite) -> dict:
@@ -808,7 +816,13 @@ def collect_daily(cfg: dict | None = None, kite=None, plan_only: bool = False) -
     contracts = download_options(int(col.get("strikes_each_side", 10)), int(col.get("expiries", 2)), "5minute",
                                  days=int(col.get("days", 7)), kite=kite, cfg=cfg,
                                  puts_below=int(col.get("puts_below", 30)))
-    return f"{ist_now():%Y-%m-%d %H:%M}  NIFTY bars stored: {bars:,}; {minute}; option contracts updated: {contracts}"
+    from . import option_candles                 # full 1-minute candles (OHLC, volume, OI) before contracts expire
+    try:
+        candles = option_candles.collect(kite, cfg)
+    except Exception as e:  # noqa: BLE001 - reported in the log; the rest of the collection stands
+        candles = f"option 1-minute candles failed: {type(e).__name__}: {e}"
+    return (f"{ist_now():%Y-%m-%d %H:%M}  NIFTY bars stored: {bars:,}; {minute}; option contracts updated: {contracts}; "
+            f"{candles}")
 
 
 MINUTE_DAYS = 59    # Zerodha keeps about 60 days of 1-minute history
@@ -866,7 +880,8 @@ def sync_from_server(host: str, key_file: str, remote: str = "/opt/algolab/data"
     incoming = DATA / ".server_spot"   # merged below, so a longer history already here is kept
     if incoming.exists():
         shutil.rmtree(incoming)
-    for sub, local in (("spot", incoming), ("options", DATA / "options"), ("sec1", DATA / "sec1")):
+    for sub, local in (("spot", incoming), ("options", DATA / "options"), ("options_1min", DATA / "options_1min"),
+                       ("sec1", DATA / "sec1")):
         local.mkdir(parents=True, exist_ok=True)
         if shutil.which("rsync"):
             cmd = ["rsync", "-az", "--exclude", "SAMPLE_*"] + (["--delete"] if sub == "sec1" else []) + [   # 1-second
@@ -877,7 +892,7 @@ def sync_from_server(host: str, key_file: str, remote: str = "/opt/algolab/data"
         if r.returncode and "Permission denied" in (r.stderr or "") and cmd[0] == "rsync":
             # the data belongs to the engine's user on the server: read it through sudo (read-only copy)
             r = subprocess.run(cmd[:2] + ["--rsync-path", "sudo -n rsync"] + cmd[2:], capture_output=True, text=True, timeout=900)
-        if r.returncode and sub == "sec1":
+        if r.returncode and sub in ("sec1", "options_1min"):
             continue                     # none recorded on the server yet (or an older server): the rest still counts
         if r.returncode:
             raise KiteError(f"Copying {sub} failed: {(r.stderr or r.stdout).strip()[-400:]}")
