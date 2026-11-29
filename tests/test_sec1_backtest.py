@@ -123,7 +123,9 @@ def test_partial_and_missing_days_are_left_out_and_expiry_settles_on_the_minute_
     _full_index(root, date(2026, 10, 28))
     import algolab.sec1_feed as sf
     monkeypatch.setattr(sf, "index_close_from_minute_set", lambda d: 25150.0 if d == EXPIRY else None)
-    res = engine.backtest(load_config(), At(sell="09:20:00"), SEC1_DATASET, DAY, date(2026, 10, 28))
+    cfg = load_config()
+    cfg["execution"]["replay_partial_days"] = False               # as before 29 Nov: partial days left out
+    res = engine.backtest(cfg, At(sell="09:20:00"), SEC1_DATASET, DAY, date(2026, 10, 28))
     assert "2026-10-27 (recording ended at 11:00)" in res.metrics["Recorded days left out (partial)"]
     assert res.metrics["Trading days without 1-second bars (left out)"] == "2026-10-27"
     settle = res.fills[res.fills.source == "settlement"]
@@ -175,8 +177,12 @@ def test_model_priced_fills_are_counted(root):
 
 def test_no_bars_at_all_is_refused(root):
     _full_index(root, DAY, close_at="10:00:00")
+    cfg = load_config()
+    cfg["execution"]["replay_partial_days"] = False
     with pytest.raises(ValueError, match="incomplete"):
-        engine.backtest(load_config(), At(), SEC1_DATASET, DAY, DAY)
+        engine.backtest(cfg, At(), SEC1_DATASET, DAY, DAY)
+    res = engine.backtest(load_config(), At(), SEC1_DATASET, DAY, DAY)   # default: replayed, named
+    assert "recording ended 10:00" in res.metrics["Partial days replayed"]
     with pytest.raises(ValueError):
         engine.backtest(load_config(), At(), SEC1_DATASET, date(2026, 10, 19), date(2026, 10, 23))
 
@@ -283,3 +289,34 @@ def test_day_filters_get_yesterdays_close_from_the_1_second_days(root):
     engine.backtest(load_config(), Look(), SEC1_DATASET, prev, DAY)
     assert seen[DAY] == (25080.0, False)
     assert seen[prev] == (None, True)                       # 22 Oct is not recorded: the checks are skipped
+
+
+
+def test_a_late_start_day_is_replayed_from_its_first_second(root):
+    _full_index(root, DAY, levels=(("09:30:00", 25000),))           # 9 Nov: recording started 09:30
+    _write(root, DAY, "2026-10-27_25000CE", [(f"{DAY} 09:30:05", 80.0, 79.5, 80.5)])
+    res = engine.backtest(load_config(), At(sell="09:31:00"), SEC1_DATASET, DAY, DAY)
+    assert "recording started 09:30" in res.metrics["Partial days replayed"]
+    assert list(res.fills.side)[:1] == ["SELL"] and str(res.fills.time.iloc[0]) == f"{DAY} 09:31:00"
+
+
+def test_no_trading_while_prices_are_missing_and_early_end_expiry_settles_on_the_close(root, monkeypatch):
+    from datetime import timedelta
+    rows = []
+    t = datetime(2026, 10, 27, 9, 15)
+    while t <= datetime(2026, 10, 27, 13, 0):
+        if not (datetime(2026, 10, 27, 10, 0) < t < datetime(2026, 10, 27, 10, 30)):   # a 30-minute hole
+            rows.append((f"{t:%Y-%m-%d %H:%M:%S}", 25000))
+        t += timedelta(minutes=1)
+    _write(root, EXPIRY, "NIFTY", rows)                             # ends 13:00 (early)
+    _write(root, EXPIRY, "INDIAVIX", [(f"{EXPIRY} 09:15:00", 12.5)])
+    _write(root, EXPIRY, "2026-10-27_25000CE", [(f"{EXPIRY} 09:15:02", 80.0, 79.5, 80.5)])
+    import algolab.sec1_feed as sf
+    monkeypatch.setattr(sf, "index_close_from_minute_set", lambda d: 25150.0 if d == EXPIRY else None)
+    res = engine.backtest(load_config(), At(sell="10:15:00"), SEC1_DATASET, EXPIRY, EXPIRY)
+    assert res.fills.empty or (res.fills.source == "settlement").all()     # 10:15 was inside the hole: no entry
+    m = res.metrics["Partial days replayed"]
+    assert "no prices 10:00-10:30" in m and "recording ended 13:00" in m
+    res2 = engine.backtest(load_config(), At(sell="09:20:00"), SEC1_DATASET, EXPIRY, EXPIRY)
+    settle = res2.fills[res2.fills.source == "settlement"]
+    assert settle.price.iloc[0] == pytest.approx(150.0)               # the official (1-minute) close, not 13:00's

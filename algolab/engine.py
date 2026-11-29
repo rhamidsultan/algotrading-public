@@ -380,7 +380,8 @@ class Stepper:
                 broker.settle(now, c, px)
                 ctx.log(f"Settled {c.label} at expiry (late)")
             elif now.date() == c.expiry and now.time() >= SETTLE_TIME:
-                f = broker.settle(now, c, feed.spot)
+                px = feed.expiry_close(c.expiry) if hasattr(feed, "expiry_close") else None   # recording ended early
+                f = broker.settle(now, c, px if px else feed.spot)
                 if f is not None:
                     f.note = f"NIFTY {feed.spot:,.1f} at the close · intrinsic value {f.price:,.2f}"
                 ctx.log(f"Settled {c.label} at expiry @ {f.price:.2f}")
@@ -391,6 +392,9 @@ class Stepper:
                     ctx.resting_stats["unfilled"] += 1
                     ctx.log(f"Never filled: {r['side']} {r['qty']} {r['contract'].label} ({r['reason']}): no price before expiry")
             ctx.fill_resting()
+        if getattr(feed, "in_gap", False):          # a replayed partial day without prices: the strategy waits
+            self.prev_spot = feed.spot
+            return
         resting = self.risk.check(ctx) if self.risk is not None else False   # Orders & stops (algolab/risk.py)
         if not resting:
             self.strategy.on_bar(ctx)
