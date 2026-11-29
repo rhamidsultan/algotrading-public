@@ -24,5 +24,5 @@ def test_permission_denied_retries_with_sudo(tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/rsync" if name == "rsync" else None)   # rsync installed
     kite.sync_from_server("ubuntu@203.0.113.5", str(key))
     sudo = [c for c in calls if "--rsync-path" in c]
-    assert len(sudo) == 3 and all(c[c.index("--rsync-path") + 1] == "sudo -n rsync" for c in sudo)   # spot, options, sec1
+    assert len(sudo) == 4 and all(c[c.index("--rsync-path") + 1] == "sudo -n rsync" for c in sudo)   # spot, options, options_1min, sec1
     assert '--rsync-path="sudo -n rsync"' in (Path(__file__).resolve().parents[1] / "deploy" / "get-server-data.command").read_text()
