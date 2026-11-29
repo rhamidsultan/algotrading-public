@@ -164,6 +164,8 @@ class Context:
             size(contract, qty)
         delay = float(getattr(self.feed, "rest_seconds", 0) or 0)     # 1-second "Fills: conservative": N s later
         q = None if delay else (fq(contract) if fq else self.feed.quote(contract))
+        if q is not None and not opening:
+            q = self._stop_fill(contract, side, q)
         mine = [r for r in self.resting if r["contract"] == contract]
         if mine and q is not None:
             self.fill_resting(only=contract)                 # its earlier order fills first, at this moment's price
@@ -175,6 +177,35 @@ class Context:
             fill.note = note
         self.log(f"{side} {qty} {contract.label} @ {fill.price:.2f}" + (f" ({reason})" if reason else ""))
         return fill
+
+    def _stop_fill(self, contract, side, q):
+        """A stop that triggers inside a 1-minute bar (at the option's high or low) fills at the stop level, or at
+        the bar's open when the price had already jumped past it, not at the bar's extreme. Needs the strategy's
+        stop for the leg (leg_levels) and the option's candle; otherwise the price is left as it is."""
+        feed = self.feed
+        if getattr(feed, "bar_closed", True) or not hasattr(feed, "bar_open_price") or self.strategy is None:
+            return q
+        levels = getattr(self.strategy, "leg_levels", None)
+        if levels is None:
+            return q
+        try:
+            sl = ((levels(self) or {}).get(contract.label) or {}).get("sl")
+        except Exception:  # noqa: BLE001 - a level that cannot be read leaves the fill as it was
+            return q
+        if not sl or q.last is None or q.last != q.last:
+            return q
+        op = feed.bar_open_price(contract)
+        if side == "BUY" and q.last >= sl:                  # a short's stop above: bought back at the stop or the gap
+            px = min(max(sl, op if op is not None else sl), q.last)
+        elif side == "SELL" and q.last <= sl:               # a long's stop below
+            px = max(min(sl, op if op is not None else sl), q.last)
+        else:
+            return q
+        if px == q.last:
+            return q
+        st = self.resting_stats
+        st["stops_at_level"] = st.get("stops_at_level", 0) + 1
+        return Quote(last=round(float(px), 2), bid=None, ask=None, source=q.source)
 
     def _rest(self, contract, side, qty, reason, group, note, mine, delay: float = 0.0) -> Fill:
         """No price for `contract` in the selected data set now: the order waits (fill_resting). An order the other
@@ -380,6 +411,8 @@ def resting_metrics(res, st: dict) -> None:
             res.metrics["  never filled (no price before expiry)"] = st["unfilled"]
         if st.get("still_waiting"):
             res.metrics["  still waiting at the end"] = st["still_waiting"]
+    if st.get("stops_at_level"):
+        res.metrics["Stops inside a bar filled at their level (not the bar's extreme)"] = st["stops_at_level"]
 
 
 def run(feed, strategy, broker: PaperBroker, logs: list | None = None, after_bar=None, risk=None,
@@ -554,8 +587,15 @@ def backtest(cfg: dict, strategy, dataset: str, start=None, end=None, risk=None,
     broker = make_broker(cfg)
     logs: list = []
     risk = risk if risk is not None else cfg.get("risk")
-    curve = run(feed, strategy, broker, logs, risk=risk or None, not_before=not_before)
+    stats: dict = {}
+    curve = run(feed, strategy, broker, logs, risk=risk or None, not_before=not_before, resting_out=stats)
     res = build_result(broker, curve, logs)
+    resting_metrics(res, stats)
+    if feed.strict:
+        res.metrics["Data used"] = ("only 1-minute prices: option candles (TrueData, Zerodha, built from 1-second) "
+                                    "where stored, else recorded 1-minute prices; no next-trade, earlier-day or model fills")
+    if feed.closes_only_days:
+        res.metrics["Days with option orders checked on closes only (no high / low)"] = len(feed.closes_only_days)
     ex = cfg.get("execution", {})
     stress, delay = float(ex.get("cost_stress", 1.0) or 1.0), int(ex.get("fill_delay_seconds", 0) or 0)
     res.metrics["Fills"] = ("conservative" if stress > 1 or delay else "normal") + \
