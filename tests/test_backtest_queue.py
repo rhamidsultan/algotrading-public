@@ -580,3 +580,102 @@ def test_stop_buttons_and_the_mac_helper(engine, monkeypatch):
     page = c.get("/backtests/run").get_data(as_text=True)
     assert "data-stop=" in page and "Tap again to stop" in page and "tdCard" not in page
     assert "data-stop=" in c.get("/backtests/sweep").get_data(as_text=True)
+
+
+def test_one_backtest_on_several_data_sets_is_a_group(tmp_path, monkeypatch):
+    mod, c = _panel(tmp_path, monkeypatch)
+    for day in ("2026-11-16", "2026-11-17"):
+        (tmp_path / "data" / "sec1" / day).mkdir(parents=True)
+        (tmp_path / "data" / "sec1" / day / "NIFTY.csv").write_text("time\n")
+    body = {"strategy": "expiry_doubler", "dataset": "NIFTY_1second", "datasets": ["NIFTY_1second", "NIFTY_minute"],
+            "from": "2026-11-16", "to": "2026-11-17", "params": {"lots": 2}}
+    r = c.post("/api/backtest-runner", json=body)
+    assert r.status_code == 200, r.get_json()
+    jobs = r.get_json()["jobs"]
+    assert [j["dataset"] for j in jobs] == ["NIFTY_1second", "NIFTY_minute"]
+    assert len({j["id"] for j in jobs}) == 2 and len({j["group"] for j in jobs}) == 1
+    assert len({j["fingerprint"] for j in jobs}) == 1 and jobs[0]["params"] == jobs[1]["params"]
+    assert len(list((tmp_path / "runtime" / "backtest-queue").glob("*.json"))) == 2
+    one = c.post("/api/backtest-runner", json={**body, "datasets": ["NIFTY_minute"]}).get_json()["jobs"]
+    assert len(one) == 1 and "group" not in one[0] and one[0]["fingerprint"] == jobs[0]["fingerprint"]
+    assert c.post("/api/backtest-runner", json={**body, "datasets": ["NIFTY_nope"]}).status_code == 400
+    page = c.get("/backtests/run").get_data(as_text=True)
+    assert 'id="alsoOn"' in page and "datasets: [$(\"dataset\").value, ...alsoOnPicked()]" in page
+
+
+def test_a_job_the_mac_is_still_running_is_not_marked_lost(tmp_path, monkeypatch):
+    mod, c = _panel(tmp_path, monkeypatch)
+    body = {"strategy": "expiry_doubler", "dataset": "NIFTY_minute", "target": "mac", "params": {"lots": 1}}
+    a = c.post("/api/backtest-runner", json=body).get_json()["job"]
+    b = c.post("/api/backtest-runner", json=body).get_json()["job"]
+    got = c.post("/api/lab-agent/claim", json={"name": "Mac"}).get_json()["job"]
+    got2 = c.post("/api/lab-agent/claim", json={"name": "Mac", "busy": [got["id"]]}).get_json()["job"]
+    assert {got["id"], got2["id"]} == {a["id"], b["id"]}
+    first = tmp_path / "runtime" / "backtest-jobs" / f"{got['id']}.json"
+    assert json.loads(first.read_text())["status"] == "running"        # still running, second job taken beside it
+    c.post("/api/lab-agent/claim", json={"name": "Mac", "busy": []})     # an older helper / restarted: lost
+    assert json.loads(first.read_text())["status"] == "failed"
+
+
+def test_group_and_fingerprint_are_saved_with_the_run(engine):
+    tmp_path, cfg = engine
+    _queue(tmp_path, "20261129-120000-grpa", strategy="short_straddle", dataset="SAMPLE_NIFTY_5minute",
+           group="g20261129-120000-grpa", fingerprint="abc123", **{"from": "2025-01-01", "to": "2025-01-31"})
+    bq.process(tmp_path / "store", cfg=cfg)
+    meta = json.loads(next((tmp_path / "runs").glob("*/run.json")).read_text())
+    assert meta["group"] == "g20261129-120000-grpa" and meta["fingerprint"] == "abc123"
+
+
+def test_the_mac_helper_runs_two_jobs_at_once(monkeypatch):
+    from algolab import lab_agent
+    started, claims = [], []
+
+    class FakeProc:
+        def __init__(self, target, args, daemon):
+            self.job = args[1]
+            started.append(self.job["id"])
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def join(self):
+            pass
+
+    class Ctx:
+        Process = FakeProc
+    import multiprocessing
+    monkeypatch.setattr(multiprocessing, "get_context", lambda kind: Ctx())
+    agent = lab_agent.Agent.__new__(lab_agent.Agent)
+    agent.cfg, agent.name, agent.log = {"url": "http://dash"}, "Mac", lambda m: None
+    queue = [{"id": "a", "strategy": "x"}, {"id": "b", "strategy": "x"}, {"id": "c", "strategy": "x"}]
+
+    def claim(busy=None):
+        claims.append(list(busy or []))
+        if len(claims) > 4:
+            raise KeyboardInterrupt
+        return queue.pop(0) if queue else None
+    agent.claim = claim
+    naps = []
+
+    def nap(s):
+        naps.append(s)
+        if len(naps) > 3:                                # both slots busy: it waits instead of asking again
+            raise KeyboardInterrupt
+    monkeypatch.setattr(lab_agent.time, "sleep", nap)
+    with pytest.raises(KeyboardInterrupt):
+        agent.run(parallel=2)
+    assert started == ["a", "b"]                         # at most two at once; "c" waits for a free slot
+    assert claims[0] == [] and claims[1] == ["a"]
+
+
+def test_sweep_workers_are_shared_between_jobs_running_at_once(monkeypatch):
+    from algolab import sweep
+    monkeypatch.setattr(sweep.os, "cpu_count", lambda: 9)
+    monkeypatch.setattr(sweep, "memory_gb", lambda: 40.0)
+    monkeypatch.delenv("ALGOLAB_JOBS_AT_ONCE", raising=False)
+    assert sweep.safe_workers() == 8
+    monkeypatch.setenv("ALGOLAB_JOBS_AT_ONCE", "2")
+    assert sweep.safe_workers() == 4

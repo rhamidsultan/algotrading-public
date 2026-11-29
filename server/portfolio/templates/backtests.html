@@ -177,6 +177,12 @@ input[type=checkbox]{width:24px;height:24px;accent-color:var(--accent);cursor:po
         <div class="chips" id="chips"></div>
       </div>
 
+      <details class="card sec hide" id="daysCard" data-k="days" open>
+        <summary><h2 class="t">Day by day <span class="cnt" id="daysCnt"></span></h2><span class="chev"></span></summary>
+        <div class="hint" id="daysNote"></div>
+        <div style="overflow-x:auto"><table class="dd" id="daysTable" style="width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums"></table></div>
+        <div id="dayFills" style="margin-top:10px"></div>
+      </details>
       <details class="card sec" data-k="chart" open>
         <summary><h2 class="t">P&amp;L and drawdown</h2><span class="chev"></span></summary>
         <div class="legend" id="legend"></div>
@@ -391,7 +397,7 @@ function renderList() {
     const m = r.metrics || {}, sample = String(r.dataset || "").startsWith("SAMPLE");
     return `<div class="rr${current && current.name === r.name ? " sel" : ""}" data-name="${esc(r.name)}">
       <span><input type="checkbox" aria-label="Compare" title="Compare" ${compare.includes(r.name) ? "checked" : ""} data-cmp="${esc(r.name)}"></span>
-      <span><span class="nm"><span class="tx">${esc(title(r.strategy))}</span>${sample ? '<span class="tag" title="Synthetic sample data">SAMPLE</span>' : ""}</span><small>${esc(r.note || when(r.saved))}</small></span>
+      <span><span class="nm"><span class="tx">${esc(title(r.strategy))}</span>${sample ? '<span class="tag" title="Synthetic sample data">SAMPLE</span>' : ""}<span class="tag" title="Data set">${esc(dsTag(r.dataset))}</span></span><small>${esc(r.note || when(r.saved))}</small>${r.group ? `<small><button type="button" class="lnk" data-group="${esc(r.group)}" style="font:inherit;font-size:12px;background:none;border:0;padding:0;color:var(--accent);cursor:pointer;text-decoration:underline">Compare its data sets</button></small>` : ""}</span>
       <span class="w"><small>${esc(period(r))}</small></span>
       <span class="pv ${cls(m["Net P&L"])}">${mag(m["Net P&L"])}<small class="down" title="Max drawdown">▼ ${mag(m["Max drawdown"])}</small></span>
       <span class="w">${m["Return / drawdown"] ?? "–"}</span>
@@ -424,6 +430,14 @@ $("runs").addEventListener("click", e => {
     });
     return;
   }
+  const grp = e.target.closest("button[data-group]");
+  if (grp) {                                     // the same backtest on several data sets: open them together
+    e.stopPropagation();
+    compare = runs.filter(r => r.group === grp.dataset.group).map(r => r.name).slice(0, 3);
+    renderList();
+    drawCharts();
+    return;
+  }
   const box = e.target.closest("input[data-cmp]");
   if (box) {
     const n = box.dataset.cmp;
@@ -439,6 +453,69 @@ $("runs").addEventListener("click", e => {
 });
 
 function alertNote(t) { $("chartNote").textContent = t; }
+
+function dsTag(ds) {
+  ds = String(ds || "");
+  return ds === "NIFTY_1second" ? "1-sec" : ds.endsWith("_minute") ? ds.replace("_minute", "") + " 1-min" : ds.replace(/_/g, " ");
+}
+
+// Compared runs, day by day: each run's net P&L per day (by when its cycles closed), the gap to the first, and
+// for a chosen day each run's fills side by side with the first difference marked
+async function drawDays() {
+  const card = $("daysCard");
+  if (compare.length < 2) { card.classList.add("hide"); return; }
+  const data = await Promise.all(compare.map(fetchRun));
+  card.classList.remove("hide");
+  const rows = compare.map(n => runs.find(r => r.name === n) || {});
+  const fp = new Set(rows.map(r => r.fingerprint || JSON.stringify(r.params || {})));
+  const diff = fp.size === 1 ? "" : Object.keys(Object.assign({}, ...rows.map(r => r.params || {})))
+    .filter(k => new Set(rows.map(r => JSON.stringify((r.params || {})[k]))).size > 1);
+  $("daysNote").innerHTML = fp.size === 1 ? "Same settings in each run." :
+    `<span class="down">Settings differ: ${diff.map(esc).join(", ") || "dates or fills"}</span>. Gaps are not only from the data.`;
+  const per = data.map(run => {
+    const m = {};
+    for (const c of run.cycles || []) { const d = day(c.exit_time || c.entry_time); m[d] = (m[d] || 0) + (num(c.net_pnl) || 0); }
+    return m;
+  });
+  const days = [...new Set(per.flatMap(m => Object.keys(m)))].sort();
+  $("daysCnt").textContent = days.length;
+  const head = `<tr><th style="text-align:left">Day</th>${rows.map(r => `<th>${esc(dsTag(r.dataset))}</th>`).join("")}<th>Gap</th></tr>`;
+  $("daysTable").innerHTML = head + days.map(d => {
+    const v = per.map(m => m[d]);
+    const gap = v[0] != null && v[1] != null ? v[1] - v[0] : null;
+    const big = gap != null && Math.abs(gap) > Math.max(500, 0.1 * Math.abs(v[0] || 0));
+    return `<tr data-day="${esc(d)}" style="cursor:pointer${big ? ";background:var(--warnbg, rgba(234,88,12,.08))" : ""}"><td>${esc(when(d))}</td>`
+      + v.map(x => `<td style="text-align:right" class="${cls(x)}">${x == null ? "—" : mag(x)}</td>`).join("")
+      + `<td style="text-align:right" class="${cls(gap)}">${gap == null ? (v.some(x => x == null) ? "only one" : "") : mag(gap)}</td></tr>`;
+  }).join("");
+  $("dayFills").innerHTML = days.length ? '<div class="hint">Tap a day for each run\'s fills side by side.</div>' : "";
+}
+$("daysTable").addEventListener("click", async e => {
+  const tr = e.target.closest("tr[data-day]");
+  if (!tr) return;
+  const d = tr.dataset.day;
+  const data = await Promise.all(compare.map(fetchRun));
+  const lists = await Promise.all(data.map(async (run, i) => {
+    const cs = (run.cycles || []).filter(c => day(c.exit_time || c.entry_time) === d);
+    const fills = [];
+    for (const c of cs) {
+      const j = await getJSON(`/api/backtests/${encodeURIComponent(compare[i])}?cycle=${encodeURIComponent(c.group)}`);
+      fills.push(...(j.fills || []));
+    }
+    return fills.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  }));
+  const key = f => `${String(f.time).slice(11, 19)} ${f.side} ${f.contract} ${f.price}`;
+  let first = -1;
+  for (let k = 0; k < Math.max(...lists.map(l => l.length)); k++) {
+    if (new Set(lists.map(l => l[k] ? key(l[k]) : "none")).size > 1) { first = k; break; }
+  }
+  const rows = compare.map(n => runs.find(r => r.name === n) || {});
+  $("dayFills").innerHTML = `<div class="sub2">${esc(when(d))}: fills${first >= 0 ? ` (first difference: row ${first + 1})` : " (identical)"}</div>
+    <div style="display:grid;grid-template-columns:repeat(${lists.length},minmax(0,1fr));gap:10px;font-size:12px;font-variant-numeric:tabular-nums">`
+    + lists.map((l, i) => `<div><b>${esc(dsTag(rows[i].dataset))}</b>` + (l.length ? l.map((f, k) =>
+      `<div style="padding:2px 4px;${k === first ? "background:var(--warnbg, rgba(234,88,12,.15));border-radius:4px" : ""}">${esc(String(f.time).slice(11, 19))} ${esc(f.side)} ${esc(String(f.contract).replace(/^NIFTY /, ""))} @ ${esc(f.price)}<br><span class="muted">${esc(f.reason || "")}</span></div>`).join("")
+      : '<div class="muted">no trades</div>') + "</div>").join("") + "</div>";
+});
 
 async function fetchRun(name) {
   if (!cache[name]) cache[name] = await getJSON("/api/backtests/" + encodeURIComponent(name));
@@ -625,6 +702,7 @@ function series(run) {
 }
 
 async function drawCharts() {
+  drawDays().catch(() => {});
   const names = compare.length ? compare.slice() : [current.name];
   const data = await Promise.all(names.map(fetchRun));
   const dates = [...new Set(data.flatMap(series).map(p => p.date))].sort();

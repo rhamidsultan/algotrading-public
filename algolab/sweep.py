@@ -140,9 +140,10 @@ def memory_gb() -> float | None:
 def safe_workers() -> int:
     """Parallel backtests that fit this computer: one per core (leaving one free) and about 2.5 GB of memory
     each, since every process loads the index and option prices on its own."""
-    cores = max(1, (os.cpu_count() or 2) - 1)
+    share = max(1, int(os.environ.get("ALGOLAB_JOBS_AT_ONCE", "1") or 1))   # Mac helper: jobs running at once
+    cores = max(1, ((os.cpu_count() or 2) - 1) // share)
     mem = memory_gb()
-    return max(1, min(cores, int(mem // 2.5) if mem else cores))
+    return max(1, min(cores, int(mem / share // 2.5) if mem else cores))
 
 
 def sweep(strategy_name: str, grid: dict, dataset: str, start=None, end=None, split=None,

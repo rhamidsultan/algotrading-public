@@ -275,8 +275,11 @@ def run_one(job: dict, store: Path | None = None, cfg: dict | None = None, publi
     if preset and preset.get("name"):
         note = (note + " · " if note else "") + f"preset {preset['name']}"
     note = (note + " · " if note else "") + f"run on {where} for {job.get('user') or 'the dashboard'}"
-    run_dir = runs.save_run(res, strat, job["dataset"], start, end, cfg, note, root=runs.RUNS_DIR,
-                            extra={"preset": {"id": str(preset.get("id", "")), "name": str(preset.get("name", ""))}} if preset else None)
+    extra = {"preset": {"id": str(preset.get("id", "")), "name": str(preset.get("name", ""))}} if preset else {}
+    for k in ("group", "fingerprint"):                     # the same backtest on several data sets (Results › group)
+        if job.get(k):
+            extra[k] = str(job[k])[:40]
+    run_dir = runs.save_run(res, strat, job["dataset"], start, end, cfg, note, root=runs.RUNS_DIR, extra=extra or None)
     name = publish(run_dir) if publish else publish_local(run_dir, store)
     from .runs import _clean
     return {"run": name, "metrics": {k: _clean(res.metrics[k]) for k in HEADLINE if k in res.metrics}}
