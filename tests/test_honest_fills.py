@@ -50,7 +50,7 @@ def _at(feed, hm):
 
 
 def test_decisions_never_see_a_later_trade(tmp_path):
-    feed, c = _feed(tmp_path, {"09:30": 40.0, "11:05": 80.0})
+    feed, c = _feed(tmp_path, {"09:30": 40.0, "11:05": 80.0}, strict_data=False)
     _at(feed, "11:00")
     assert feed.quote(c).last == 40.0                        # what was known at 11:00, not the 80 traded at 11:05
     assert feed.fill_quote(c).last == 80.0                   # an order then waits for the next trade (40 is 90 min old)
@@ -67,7 +67,7 @@ def test_recent_trade_fills_at_once_and_a_delay_moves_the_fill(tmp_path):
 
 
 def test_no_trade_nearby_fills_at_the_old_price_and_counts_it(tmp_path):
-    feed, c = _feed(tmp_path, {"09:30": 40.0, "14:00": 20.0})
+    feed, c = _feed(tmp_path, {"09:30": 40.0, "14:00": 20.0}, strict_data=False)
     _at(feed, "11:00")
     assert feed.fill_quote(c).last == 40.0 and feed.price_stats["old_fill"] == 1
 
@@ -228,3 +228,16 @@ def test_monte_carlo_cost_stress_and_walk_forward():
     assert [s["params"]["x"] for s in w["steps"]] == ["1", "2"]          # best on f1 is x=1, best on f2 is x=2
     assert [s["test_net"] for s in w["steps"]] == [-100.0, 70.0] and w["net"] == -30
     assert "12 combinations" in luck_note(df, 12, ["f1", "f2", "f3"]) and luck_note(df, 4, ["all"]) == ""
+
+
+
+def test_strict_fill_waits_instead_of_taking_a_later_or_older_trade(tmp_path):
+    feed, c = _feed(tmp_path, {"09:30": 40.0, "11:05": 80.0})          # strict data is the default
+    _at(feed, "11:00")
+    assert feed.quote(c).last == 40.0 and feed.fill_quote(c) is None   # waits (engine.Context) for the 11:05 price
+    _at(feed, "11:06")
+    assert feed.fill_quote(c).last == 80.0
+    feed2, c2 = _feed(tmp_path / "b", {})
+    _at(feed2, "11:00")
+    q = feed2.quote(c2)
+    assert q.source == "none" and q.last != q.last                      # no price at all: unknown, not the model

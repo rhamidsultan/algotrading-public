@@ -133,6 +133,7 @@ class OptionStore:
         self.raw_root = (root.parent / "truedata" / "options" / underlying) if root == OPTION_DIR else None
         self._bars_cache: dict = {}
         self._range_cache: dict = {}
+        self.candles_first = False         # strict 1-minute data: a contract with candles is priced from them only
 
     def _roots(self):
         return [r for r in (self.root, self.minute_root) if r is not None and r.exists()]
@@ -155,6 +156,10 @@ class OptionStore:
         if c not in self._cache:
             parts = []
             p = self.path(c)
+            b = self.bars(c) if self.candles_first else None
+            if b is not None:                 # strict data: the contract's 1-minute candles, not other recordings
+                self._cache[c] = b["close"].dropna()
+                return self._cache[c]
             if p.exists():
                 parts.append(pd.read_csv(p, parse_dates=["time"]).set_index("time")["last"])
             for mr in (self.sec1_minute_root, self.minute_root):     # later wins: Zerodha's over built ones
@@ -288,28 +293,59 @@ class OptionStore:
             return None
         return float(s.iloc[i]), s.index[i]
 
+    def _candle_csv(self, root, c: Contract):
+        """Zerodha 1-minute candles (or ones built from 1-second bars): time = bar start → indexed by bar end."""
+        if root is None:
+            return None
+        p = root / c.expiry.isoformat() / f"{c.strike}{c.right}.csv"
+        if not p.exists():
+            return None
+        try:
+            d = pd.read_csv(p, parse_dates=["time"])
+        except (OSError, ValueError):
+            return None
+        cols = [k for k in ("open", "high", "low", "close", "volume") if k in d]
+        if not {"open", "high", "low", "close"} <= set(cols) or d.empty:
+            return None
+        return d.drop_duplicates("time").set_index(d["time"] + pd.Timedelta(minutes=1))[cols].astype(float).sort_index()
+
     def bars(self, c: Contract):
-        """TrueData 1-minute candles for a contract, indexed by when each was complete (bar start + its length),
-        with open, high, low, close, volume (contracts); None when no raw copy is stored."""
+        """1-minute candles for a contract, indexed by when each was complete (bar start + its length), with open,
+        high, low, close, volume: TrueData's raw copies, Zerodha's 1-minute candles (data/options_1min) and ones
+        built from the 1-second recordings (data/options_1min_sec1), a minute in several taken from Zerodha, then
+        TrueData, then the built ones. None when the contract has no candles at all."""
         if c not in self._bars_cache:
+            parts = [self._candle_csv(self.sec1_minute_root, c), self._truedata_bars(c), self._candle_csv(self.minute_root, c)]
+            parts = [x for x in parts if x is not None and len(x)]
             out = None
-            if self.raw_root is not None:
-                strike = f"{c.strike:g}" if isinstance(c.strike, (int, float)) else str(c.strike)
-                p = self.raw_root / c.expiry.isoformat() / f"{strike}{c.right}.csv.gz"
-                if p.exists():
-                    try:
-                        d = pd.read_csv(p, parse_dates=["timestamp"])
-                        d = d.drop_duplicates("timestamp").sort_values("timestamp")
-                        gaps = d["timestamp"].diff().dropna()
-                        step = gaps[gaps > pd.Timedelta(0)].min() if len(gaps) else pd.Timedelta(minutes=1)
-                        step = step if isinstance(step, pd.Timedelta) and step <= pd.Timedelta(minutes=15) \
-                            else pd.Timedelta(minutes=1)
-                        cols = [k for k in ("open", "high", "low", "close", "volume") if k in d]
-                        out = d.set_index(d["timestamp"] + step)[cols].astype(float)
-                    except (OSError, ValueError, KeyError, EOFError):
-                        out = None
+            if parts:
+                out = pd.concat(parts)
+                out = out[~out.index.duplicated(keep="last")].sort_index()
             self._bars_cache[c] = out
         return self._bars_cache[c]
+
+    def has_candles(self, c: Contract) -> bool:
+        return self.bars(c) is not None
+
+    def _truedata_bars(self, c: Contract):
+        """TrueData 1-minute candles (raw copies), or None."""
+        out = None
+        if self.raw_root is not None:
+            strike = f"{c.strike:g}" if isinstance(c.strike, (int, float)) else str(c.strike)
+            p = self.raw_root / c.expiry.isoformat() / f"{strike}{c.right}.csv.gz"
+            if p.exists():
+                try:
+                    d = pd.read_csv(p, parse_dates=["timestamp"])
+                    d = d.drop_duplicates("timestamp").sort_values("timestamp")
+                    gaps = d["timestamp"].diff().dropna()
+                    step = gaps[gaps > pd.Timedelta(0)].min() if len(gaps) else pd.Timedelta(minutes=1)
+                    step = step if isinstance(step, pd.Timedelta) and step <= pd.Timedelta(minutes=15) \
+                        else pd.Timedelta(minutes=1)
+                    cols = [k for k in ("open", "high", "low", "close", "volume") if k in d]
+                    out = d.set_index(d["timestamp"] + step)[cols].astype(float)
+                except (OSError, ValueError, KeyError, EOFError):
+                    out = None
+        return out
 
     def day_range(self, c: Contract, now: datetime):
         """(open, high so far) of the contract on `now`'s day, from what was known by `now`: TrueData candles
@@ -506,6 +542,12 @@ class HistoricalFeed(Feed):
         self.liquidity = dict(cfg.get("execution", {}).get("liquidity") or {})
         # inside a bar, options follow their own TrueData high/low (calls with NIFTY, puts against it)
         self.option_intrabar = bool(self.intrabar and cfg.get("execution", {}).get("option_intrabar", True))
+        # strict data (default, real prices only): fills only at a 1-minute price known now (no next trade, no
+        # earlier day, no model: an order without one waits, engine.Context); contracts with candles priced from them
+        self.strict = bool(real_only and store is not None and cfg.get("execution", {}).get("strict_data", True))
+        if self.strict:
+            store.candles_first = True
+        self.closes_only_days: set = set()      # days an order was priced without the option's high / low
         self.bar_point, self._bar_end = "close", None
         self.missing: list = []
         if self.real_only:
@@ -618,6 +660,8 @@ class HistoricalFeed(Feed):
             return self.quote(c)
         ex = self.cfg.get("execution", {})
         delay = float(ex.get("fill_delay_seconds", 0) or 0)
+        if self.option_intrabar and not self.store.has_candles(c):
+            self.closes_only_days.add(self.now.date())
         if not delay:
             px = self._inside_bar_price(c)
             if px is not None:                               # an order inside a bar fills where the option was then
@@ -628,6 +672,8 @@ class HistoricalFeed(Feed):
         lt = self.store.last_trade(c, at)
         if lt is not None and pd.Timestamp(at) - lt[1] <= max_age:
             return Quote(last=lt[0], source="market")
+        if self.strict:
+            return None                                     # waits for the next 1-minute price (engine.Context)
         px = self.store.next_price(c, at)
         if px is not None:
             self.price_stats["next_trade"] += 1
@@ -643,6 +689,22 @@ class HistoricalFeed(Feed):
             if have:
                 return have
         return self._expiries[bisect.bisect_left(self._expiries, self.now.date()):]
+
+    def reference_price(self, c: Contract) -> float:
+        q = self.quote(c)
+        return float(q.last) if q.last is not None else float("nan")
+
+    def bar_open_price(self, c: Contract) -> float | None:
+        """The option's open in the bar being walked (its 1-minute candle), for a stop filled inside the bar."""
+        if not (self.option_intrabar and self.store and not self.bar_closed and self._bar_end is not None):
+            return None
+        b = self.store.bars(c)
+        if b is None:
+            return None
+        end = pd.Timestamp(self._bar_end)
+        i = b.index.searchsorted(end - pd.Timedelta(self._step), side="right")
+        j = b.index.searchsorted(end, side="right")
+        return float(b["open"].iloc[i]) if i < j else None
 
     def _inside_bar_price(self, c: Contract) -> float | None:
         """At the open / low / high point of a NIFTY bar, the option's open, low or high over the same minutes
@@ -675,7 +737,10 @@ class HistoricalFeed(Feed):
                 px = self.store.price(c, self.now) if self.store else None
             if px is None and self.real_only:
                 px = self._real_fallback(c)
-            q = Quote(last=px, source="market") if px is not None else self.model_quote(c)
+            if px is None and self.strict:                  # no price in the data set: unknown, no model
+                q = Quote(last=float("nan"), source="none")
+            else:
+                q = Quote(last=px, source="market") if px is not None else self.model_quote(c)
             self._cache[c] = q
         return q
 
