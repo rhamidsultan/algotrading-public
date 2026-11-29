@@ -266,3 +266,20 @@ def test_strict_conservative_fills_come_n_seconds_later(root):
     res = engine.backtest(cfg, At(sell="09:20:00"), SEC1_DATASET, DAY, DAY)
     f = res.fills[res.fills.source != "settlement"]
     assert str(f.time.iloc[0]) == f"{DAY} 09:21:00" and f.price.iloc[0] == 84.5    # the bid known 60 s later
+
+
+def test_day_filters_get_yesterdays_close_from_the_1_second_days(root):
+    prev = date(2026, 10, 23)
+    _full_index(root, prev, close=25080.0)
+    _full_index(root, DAY)
+    seen = {}
+
+    class Look(Strategy):
+        name = "t_look"
+
+        def on_bar(self, ctx):
+            if ctx.now.strftime("%H:%M:%S") == "09:20:00":
+                seen[ctx.now.date()] = (ctx.prev_close, ctx.prev_close_missing)
+    engine.backtest(load_config(), Look(), SEC1_DATASET, prev, DAY)
+    assert seen[DAY] == (25080.0, False)
+    assert seen[prev] == (None, True)                       # 22 Oct is not recorded: the checks are skipped

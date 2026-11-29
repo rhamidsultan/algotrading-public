@@ -40,11 +40,24 @@ class Context:
 
     @property
     def prev_close(self):
-        """NIFTY's previous close from the exchange, when the feed has it (live), else None."""
+        """NIFTY's previous close: live, the exchange's; in a backtest, the previous trading day's close in the
+        data set (daily_closes), None when that day is not in it (see prev_close_missing)."""
+        d = getattr(self.feed, "daily", None)
+        if d is not None:
+            return d.prev(self.now)[0]
         return getattr(self.feed, "prev_close", None)
 
     @property
+    def prev_close_missing(self) -> bool:
+        """A backtest whose data set lacks the previous trading day: the day filters skip their checks on it."""
+        d = getattr(self.feed, "daily", None)
+        return bool(d is not None and d.prev(self.now)[2])
+
+    @property
     def prev_vix_close(self):
+        d = getattr(self.feed, "daily", None)
+        if d is not None:
+            return d.prev(self.now)[1]
         return getattr(self.feed, "prev_vix_close", None)
 
     @property
@@ -584,6 +597,7 @@ def backtest(cfg: dict, strategy, dataset: str, start=None, end=None, risk=None,
         kept = {t.date() for t in df.index}
         dropped = [d for d in before if d not in kept]
     feed = HistoricalFeed(df, cfg, store, real_only=real)
+    _attach_closes(feed, strategy, cfg, lambda a: load_dataset(dataset, a, end), df)
     broker = make_broker(cfg)
     logs: list = []
     risk = risk if risk is not None else cfg.get("risk")
@@ -609,6 +623,22 @@ def backtest(cfg: dict, strategy, dataset: str, start=None, end=None, risk=None,
     return res
 
 
+def _attach_closes(feed, strategy, cfg, load_from, df=None) -> None:
+    """Daily closes from the backtest's own data set for the day filters, and the filters' warm-up (plan step 5)."""
+    from .daily_closes import WARM_UP_DAYS, DailyCloses, from_minute_frame, warm_up
+    from .feeds import Feed
+    if df is None or df.empty:
+        return
+    first = df.index[0].date()
+    try:
+        wide = load_from(first - timedelta(days=WARM_UP_DAYS * 2 + 10))
+    except Exception:  # noqa: BLE001 - no earlier bars: only the backtest's own days
+        wide = df
+    cal = Feed(cfg)
+    feed.daily = DailyCloses(from_minute_frame(wide), cal.is_trading_day)
+    warm_up(strategy, feed.daily, first)
+
+
 def backtest_sec1(cfg: dict, strategy, start=None, end=None, risk=None, not_before: dict | None = None,
                   progress=None) -> Result:
     """Step the strategy every second on the recorded 1-second bars (algolab/sec1_feed.py), as paper does."""
@@ -626,6 +656,10 @@ def backtest_sec1(cfg: dict, strategy, start=None, end=None, risk=None, not_befo
     if not feed.days:
         raise ValueError("The 1-second bars of those days are incomplete: " + "; ".join(feed.skipped_days))
     gaps = [d for d in want if cal.is_trading_day(d) and d not in set(feed.days)]
+    from .daily_closes import DailyCloses, warm_up            # the day filters: closes from these 1-second days
+    from .sec1_feed import daily_closes
+    feed.daily = DailyCloses(daily_closes(sec1_days(None, hi)), cal.is_trading_day)
+    warm_up(strategy, feed.daily, feed.days[0])
     broker = make_broker(cfg)
     logs: list = []
     risk = risk if risk is not None else cfg.get("risk")

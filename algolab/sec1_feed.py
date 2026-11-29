@@ -170,6 +170,25 @@ def day_problem(spot: _Series | None) -> str | None:
     return None
 
 
+def daily_closes(days: list, root: Path | None = None) -> dict:
+    """{day: (NIFTY's last price by 15:30, India VIX's)} of recorded whole days (a partial day has no close)."""
+    root = root or _root()
+    out = {}
+    for d in days:
+        r = _read(root / f"{d:%Y-%m-%d}" / "NIFTY.csv")
+        spot = _Series(*r) if r else None
+        if spot is None or day_problem(spot) is not None:
+            continue
+        i = spot.known(CLOSE_S + 1)
+        if i is None:
+            continue
+        v = _read(root / f"{d:%Y-%m-%d}" / "INDIAVIX.csv")
+        vs = _Series(*v) if v else None
+        j = vs.known(CLOSE_S + 1) if vs is not None else None
+        out[d] = (float(spot.last[i]), float(vs.last[j]) if j is not None else None)
+    return out
+
+
 class Sec1Feed(Feed):
     gives_day_ohlc = True
 
