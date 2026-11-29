@@ -4409,6 +4409,15 @@ def api_td_live_test():
     return jsonify(test=t, pair=pair, mac=_mac_status())
 
 
+def _sweep_top(j, rows, opt, n=3):
+    """The best settings of a finished sweep, best first (at most n): the swept keys only, as text, so the same
+    sweep on several data sets can be checked for agreement. Find best settings: its picks; a sweep: its top rows."""
+    if opt:
+        return [{k: str(v) for k, v in (p.get("params") or {}).items()} for p in (opt.get("picks") or [])[:n]]
+    keys = list((j.get("grid") or {}).keys())
+    return [{k: str(r.get(k)) for k in keys} for r in rows[:n]] if keys else []
+
+
 @panel.route("/api/backtest-runner/finished")
 def api_backtest_finished():
     """Finished sweeps (and backtests that failed) for the Results page, newest first, without their result tables."""
@@ -4423,8 +4432,9 @@ def api_backtest_finished():
         best = (opt["picks"][0].get("total_net") if opt and opt.get("picks") else
                 rows[0].get(f"{per}_net") if rows and not opt else None)
         out.append({k: j.get(k) for k in ("id", "kind", "status", "strategy", "title", "dataset", "from", "to", "target",
-                                          "message", "total", "folds", "finished")}
-                   | {"optimise": bool(j.get("optimise")), "best": best, "picks": len(opt["picks"]) if opt else None})
+                                          "message", "total", "folds", "finished", "group", "fingerprint")}
+                   | {"optimise": bool(j.get("optimise")), "best": best, "picks": len(opt["picks"]) if opt else None,
+                      "top": _sweep_top(j, rows, opt)})
         if len(out) >= 100:
             break
     return jsonify(jobs=out)

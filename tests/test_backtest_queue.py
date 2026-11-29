@@ -679,3 +679,26 @@ def test_sweep_workers_are_shared_between_jobs_running_at_once(monkeypatch):
     assert sweep.safe_workers() == 8
     monkeypatch.setenv("ALGOLAB_JOBS_AT_ONCE", "2")
     assert sweep.safe_workers() == 4
+
+
+def test_sweeps_on_several_data_sets_list_their_best_settings(tmp_path, monkeypatch):
+    """Plan step 8: the finished list carries each sweep's group and best settings (swept keys only, best first),
+    for a sweep and for Find best settings, so Results can say whether the data sets agree."""
+    mod, c = _panel(tmp_path, monkeypatch)
+    jobs = tmp_path / "runtime" / "backtest-jobs"
+    jobs.mkdir(parents=True, exist_ok=True)
+    base = {"strategy": "expiry_doubler", "from": "2026-11-03", "to": "2026-11-27", "kind": "sweep", "status": "done",
+            "group": "g1", "fingerprint": "abc", "grid": {"lots": [1, 2], "stop": [30, 40]}, "periods": ["all"]}
+    rows = lambda *best: [{"lots": a, "stop": b, "all_net": 100 - i} for i, (a, b) in enumerate(best)]
+    (jobs / "20261129-100000-aaaa.json").write_text(json.dumps({"id": "20261129-100000-aaaa", "dataset": "NIFTY_1second", **base,
+                                                                 "rows": rows((1, 30), (2, 30), (1, 40), (2, 40))}))
+    (jobs / "20261129-100001-bbbb.json").write_text(json.dumps({"id": "20261129-100001-bbbb", "dataset": "NIFTY_minute", **base,
+                                                                 "rows": rows((2, 30), (1, 30))}))
+    (jobs / "20261129-100002-cccc.json").write_text(json.dumps({"id": "20261129-100002-cccc", "dataset": "NIFTY_minute", **base,
+                                                                 "group": "g2", "rows": [], "optimise": {"picks": [{"params": {"lots": "2"}, "total_net": 5}]}}))
+    got = {j["id"]: j for j in c.get("/api/backtest-runner/finished").get_json()["jobs"]}
+    a, b = got["20261129-100000-aaaa"], got["20261129-100001-bbbb"]
+    assert a["group"] == b["group"] == "g1" and a["fingerprint"] == "abc"
+    assert a["top"] == [{"lots": "1", "stop": "30"}, {"lots": "2", "stop": "30"}, {"lots": "1", "stop": "40"}]
+    assert b["top"] == [{"lots": "2", "stop": "30"}, {"lots": "1", "stop": "30"}]
+    assert got["20261129-100002-cccc"]["top"] == [{"lots": "2"}]

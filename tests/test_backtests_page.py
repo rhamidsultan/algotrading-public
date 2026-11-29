@@ -73,3 +73,9 @@ def test_results_open_a_group_of_data_sets_side_by_side():
     assert 'data-group="${esc(r.group)}"' in html and "Compare its data sets" in html
     assert 'id="daysCard"' in html and "async function drawDays()" in html and "first difference" in html
     assert 'dsTag(r.dataset)' in html
+
+
+def test_results_show_a_sweep_group_with_whether_the_best_settings_agree():
+    html = (TPL / "backtests.html").read_text()
+    assert "function sweepAgree(xs)" in html and "function sweepGroup(xs)" in html
+    assert "Best settings agree on every data set." in html and "in the others' top 3" in html
