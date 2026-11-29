@@ -881,7 +881,7 @@ def sync_from_server(host: str, key_file: str, remote: str = "/opt/algolab/data"
     if incoming.exists():
         shutil.rmtree(incoming)
     for sub, local in (("spot", incoming), ("options", DATA / "options"), ("options_1min", DATA / "options_1min"),
-                       ("sec1", DATA / "sec1")):
+                       ("options_1min_sec1", DATA / "options_1min_sec1"), ("sec1", DATA / "sec1")):
         local.mkdir(parents=True, exist_ok=True)
         if shutil.which("rsync"):
             cmd = ["rsync", "-az", "--exclude", "SAMPLE_*"] + (["--delete"] if sub == "sec1" else []) + [   # 1-second
@@ -892,7 +892,7 @@ def sync_from_server(host: str, key_file: str, remote: str = "/opt/algolab/data"
         if r.returncode and "Permission denied" in (r.stderr or "") and cmd[0] == "rsync":
             # the data belongs to the engine's user on the server: read it through sudo (read-only copy)
             r = subprocess.run(cmd[:2] + ["--rsync-path", "sudo -n rsync"] + cmd[2:], capture_output=True, text=True, timeout=900)
-        if r.returncode and sub in ("sec1", "options_1min"):
+        if r.returncode and sub in ("sec1", "options_1min", "options_1min_sec1"):
             continue                     # none recorded on the server yet (or an older server): the rest still counts
         if r.returncode:
             raise KiteError(f"Copying {sub} failed: {(r.stderr or r.stdout).strip()[-400:]}")

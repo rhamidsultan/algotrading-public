@@ -103,3 +103,47 @@ def test_one_contract_timing_out_does_not_stop_the_others(tmp_path, monkeypatch)
             return super().historical_data(token, a, b, interval, oi)
     out = oc.collect(Flaky(), load_config(), today=TODAY, root=tmp_path / "o", sec1_root=tmp_path / "s")
     assert "1 of 2 contracts saved" in out and "failed after retries: 26000" in out
+
+
+def _sec1(folder, name, rows):
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = ["time,open,high,low,close,bid,ask,volume,oi,ticks,day_open,day_high"]
+    for t, o, h, lo, c, vol, oi in rows:
+        lines.append(f"{t},{o},{h},{lo},{c},{c - 0.1},{c + 0.1},{vol},{oi},1,{o},{h}")
+    (folder / f"{name}.csv").write_text("\n".join(lines) + "\n")
+
+
+def test_candles_built_from_1_second_bars(tmp_path):
+    day = tmp_path / "sec1" / "2026-11-17"
+    _sec1(day, "NIFTY", [("2026-11-17 09:15:00", 1, 1, 1, 1, 0, 0)])
+    _sec1(day, "2026-11-17_25350CE", [
+        ("2026-11-17 10:21:58", 99.0, 99.0, 99.0, 99.0, 1000, 50),
+        ("2026-11-17 10:22:30", 98.55, 98.75, 98.55, 98.75, 1300, 51),
+        ("2026-11-17 10:22:31", 102.35, 103.6, 102.35, 103.6, 1500, 52),
+        ("2026-11-17 10:22:59", 99.7, 99.7, 99.65, 99.65, 1900, 53),
+        ("2026-11-17 15:31:00", 5, 5, 5, 5, 9999, 9)])                # after the close: left out
+    c = oc.minute_candles(day / "2026-11-17_25350CE.csv")
+    assert c["time"].astype(str).tolist() == ["2026-11-17 10:21:00", "2026-11-17 10:22:00"]
+    m = c.iloc[1].to_dict()
+    assert (m["open"], m["high"], m["low"], m["close"], m["volume"], m["oi"]) == (98.55, 103.6, 98.55, 99.65, 900, 53)
+    out = tmp_path / "options_1min_sec1"
+    r = oc.build_from_sec1("NIFTY", tmp_path / "sec1", out)
+    assert r == {"days": ["2026-11-17"], "files": 1}
+    assert oc.build_from_sec1("NIFTY", tmp_path / "sec1", out)["days"] == []       # once per day
+    f = oc.path("NIFTY", date(2026, 11, 17), 25350, "CE", out)
+    assert pd.read_csv(f)["high"].max() == 103.6
+
+
+def test_zerodha_candles_win_over_built_ones(tmp_path):
+    store = OptionStore("NIFTY", root=tmp_path / "options")
+    store.minute_root = tmp_path / "z" / "NIFTY"
+    store.sec1_minute_root = tmp_path / "s" / "NIFTY"
+    c = Contract("NIFTY", date(2026, 11, 17), 25350, "CE")
+    frame = lambda close: pd.DataFrame({"time": pd.to_datetime(["2026-11-17 10:22"]), "open": [1], "high": [1],  # noqa: E731
+                                        "low": [1], "close": [close], "volume": [1], "oi": [1]})
+    oc.save(oc.path("NIFTY", c.expiry, 25350, "CE", tmp_path / "s"), frame(99.0))
+    assert store.price(c, datetime(2026, 11, 17, 10, 23)) == 99.0
+    oc.save(oc.path("NIFTY", c.expiry, 25350, "CE", tmp_path / "z"), frame(100.0))
+    store2 = OptionStore("NIFTY", root=tmp_path / "options")
+    store2.minute_root, store2.sec1_minute_root = tmp_path / "z" / "NIFTY", tmp_path / "s" / "NIFTY"
+    assert store2.price(c, datetime(2026, 11, 17, 10, 23)) == 100.0

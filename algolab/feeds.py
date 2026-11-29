@@ -122,6 +122,8 @@ class OptionStore:
     def __init__(self, underlying: str, root: Path = OPTION_DIR, max_age_minutes: int = 20):
         self.root = root / underlying
         self.minute_root = (root.parent / "options_1min" / underlying) if root == OPTION_DIR else None
+        # 1-minute candles built from the 1-second recordings (option_candles.build_from_sec1): below Zerodha's
+        self.sec1_minute_root = (root.parent / "options_1min_sec1" / underlying) if root == OPTION_DIR else None
         self.max_age = pd.Timedelta(minutes=max_age_minutes)
         self._cache: dict[Contract, pd.Series | None] = {}
         self._days: set | None = None
@@ -155,8 +157,10 @@ class OptionStore:
             p = self.path(c)
             if p.exists():
                 parts.append(pd.read_csv(p, parse_dates=["time"]).set_index("time")["last"])
-            if self.minute_root is not None:
-                m = self.minute_root / c.expiry.isoformat() / f"{c.strike}{c.right}.csv"
+            for mr in (self.sec1_minute_root, self.minute_root):     # later wins: Zerodha's over built ones
+                if mr is None:
+                    continue
+                m = mr / c.expiry.isoformat() / f"{c.strike}{c.right}.csv"
                 if m.exists():
                     d = pd.read_csv(m, usecols=["time", "close"], parse_dates=["time"])
                     parts.append(pd.Series(d["close"].to_numpy(float), index=d["time"] + pd.Timedelta(minutes=1)))

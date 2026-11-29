@@ -73,6 +73,7 @@ def main() -> None:
                                                 "before the contracts expire (also part of collect)")
     oc.add_argument("--backfill", action="store_true", help="every listed weekly expiry within --weeks")
     oc.add_argument("--weeks", type=int, default=6)
+    oc.add_argument("--from-sec1", action="store_true", help="build 1-minute candles from the stored 1-second days")
     cp = sub.add_parser("compare", help="paper / shadow / live vs 1-minute and 1-second backtests, day by day")
     cp.add_argument("--from", dest="start", required=True)
     cp.add_argument("--to", dest="end", required=True)
@@ -325,6 +326,9 @@ def main() -> None:
         print(f"{len(out['sessions'])} session(s) compared, {out['from']} to {out['to']}: {paper_report.OUT}")
     elif args.cmd == "option-candles":
         from algolab import kite, option_candles
+        if args.from_sec1:
+            print(option_candles.build_from_sec1(cfg["market"]["underlying"]))
+            sys.exit(0)
         print(option_candles.collect(kite.client(timeout=30), cfg, backfill=args.backfill, weeks=args.weeks,
                                      progress=lambda n, t: print(f"  {n}/{t}", end="\r", flush=True)))
     elif args.cmd == "collect":
@@ -337,6 +341,15 @@ def main() -> None:
                 DATA.mkdir(exist_ok=True)
                 with log.open("a", encoding="utf-8") as f:
                     f.write(line.strip() + "\n")
+        if not args.plan:                     # 1-minute candles from the 1-second days, before old days go
+            try:
+                from algolab import option_candles
+                b = option_candles.build_from_sec1(cfg["market"]["underlying"])
+                if b["days"]:
+                    note(f"{kite.ist_now():%Y-%m-%d %H:%M}  1-minute candles built from 1-second bars: "
+                         f"{', '.join(b['days'])} ({b['files']} contract-days)")
+            except Exception as e:  # noqa: BLE001 - never stop the day's collection
+                print(f"1-minute candles from 1-second bars failed ({e})")
         if not args.plan:                     # 1-second bars: keep the last N trading days (config sec1:)
             try:
                 from algolab import sec1

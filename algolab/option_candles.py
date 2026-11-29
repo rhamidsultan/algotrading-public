@@ -141,3 +141,74 @@ def collect(kite, cfg: dict | None = None, today: date | None = None, backfill: 
     if failed:
         out += f" (failed after retries: {', '.join(failed[:5])}{'…' if len(failed) > 5 else ''})"
     return out
+
+
+# ---- 1-minute candles built from the 1-second recordings (plan step 3) --------------------------------------
+# For the days Zerodha's own candles can no longer be fetched (contracts expired before step 0 started saving
+# them), 1-minute candles are built from data/sec1/<day>/ into their own folder, labelled by it:
+#   data/options_1min_sec1/<UNDERLYING>/<expiry>/<strike><CE|PE>.csv      same columns as above
+# OptionStore reads them below Zerodha's candles: a minute Zerodha has wins. The stream sends snapshots, not every
+# trade, so these highs and lows can be a little narrower than Zerodha's. Volume in the 1-second files is the day's
+# total so far: a minute's volume is the change over that minute.
+SEC1_ROOT_OUT = DATA / "options_1min_sec1"
+
+
+def minute_candles(sec1_file: Path) -> pd.DataFrame:
+    """One contract's 1-second file → 1-minute candles (time = minute start, 09:15-15:29), or an empty frame."""
+    try:
+        d = pd.read_csv(sec1_file)
+    except (OSError, ValueError, pd.errors.EmptyDataError):
+        return pd.DataFrame(columns=COLUMNS)
+    if d.empty or "time" not in d or "close" not in d:
+        return pd.DataFrame(columns=COLUMNS)
+    d["time"] = pd.to_datetime(d["time"], errors="coerce")
+    d = d.dropna(subset=["time", "close"]).sort_values("time")
+    for c in ("open", "high", "low"):
+        if c not in d:
+            d[c] = d["close"]
+    t = d["time"].dt
+    mins = t.hour * 60 + t.minute
+    d = d[(mins >= 9 * 60 + 15) & (mins <= 15 * 60 + 29)]
+    if d.empty:
+        return pd.DataFrame(columns=COLUMNS)
+    g = d.groupby(d["time"].dt.floor("min"))
+    out = pd.DataFrame({"open": g["open"].first(), "high": g["high"].max(), "low": g["low"].min(), "close": g["close"].last()})
+    if "volume" in d:
+        cum = g["volume"].max()                     # the day's traded quantity so far, at the end of each minute
+        out["volume"] = cum.diff().fillna(cum).clip(lower=0)
+    else:
+        out["volume"] = float("nan")
+    out["oi"] = g["oi"].last() if "oi" in d else float("nan")
+    return out.rename_axis("time").reset_index()[COLUMNS]
+
+
+def build_from_sec1(underlying: str = "NIFTY", sec1_root: Path | None = None, out_root: Path = SEC1_ROOT_OUT,
+                    days: list | None = None) -> dict:
+    """Build the candles of every stored 1-second day not built yet (or of `days`). A marker per day keeps it to
+    once. Run by `run.py collect` before old 1-second days are removed."""
+    from .sec1 import ROOT as SEC1_ROOT
+    src = sec1_root or SEC1_ROOT
+    done_dir = out_root / underlying / ".built"
+    built, files = [], 0
+    if not src.is_dir():
+        return {"days": built, "files": files}
+    for folder in sorted(p for p in src.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)):
+        day = date.fromisoformat(folder.name)
+        if days is not None and day not in days:
+            continue
+        if days is None and (done_dir / folder.name).exists():
+            continue
+        if not (folder / f"{underlying}.csv").exists() and underlying == "NIFTY":
+            continue
+        for f in folder.iterdir():
+            m = _SEC1_FILE.match(f.name)
+            if not m:
+                continue
+            c = minute_candles(f)
+            if len(c):
+                save(path(underlying, date.fromisoformat(m.group(1)), int(m.group(2)), m.group(3), out_root), c)
+                files += 1
+        done_dir.mkdir(parents=True, exist_ok=True)
+        (done_dir / folder.name).write_text(f"{files}\n")
+        built.append(folder.name)
+    return {"days": built, "files": files}
