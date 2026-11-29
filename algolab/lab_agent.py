@@ -20,6 +20,7 @@ from pathlib import Path
 POLL_SECONDS = 8
 CAN = ("backtest", "sweep", "td_live_test")   # job kinds this helper runs: the dashboard sends only these
 BEAT_SECONDS = 20     # while a job runs, tell the dashboard the Mac is still there
+PARALLEL = 2          # jobs run at once (each in its own process): e.g. the same backtest on 1-second and 1-minute
 
 
 def _log(msg):
@@ -49,7 +50,12 @@ def sync_prices(log=print) -> str:
     if not host:
         return "prices not refreshed (no server set in ~/.algo-trading/server.env)"
     try:
-        return str(kite.sync_from_server(host, key, srv.get("data_path", "/opt/algolab/data")))[-200:]
+        import fcntl                           # two jobs at once: one copy at a time (the second is then quick)
+        lock = Path.home() / ".algo-trading" / "price-copy.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            return str(kite.sync_from_server(host, key, srv.get("data_path", "/opt/algolab/data")))[-200:]
     except Exception as e:  # noqa: BLE001
         log(f"Price copy failed: {e}")
         return f"prices not refreshed ({e})"
@@ -93,11 +99,19 @@ class Agent:
         publish([run_dir], log=self.log)
         return run_dir.name
 
+    def claim(self, busy: list | None = None):
+        """The next job for this Mac, or None. `busy`: jobs this helper is still running (not lost)."""
+        return self._post("/api/lab-agent/claim", {"name": self.name, "can": list(CAN), "busy": list(busy or [])}).get("job")
+
     def once(self) -> bool:
         """Ask for one job and run it. True when a job was run."""
-        job = self._post("/api/lab-agent/claim", {"name": self.name, "can": list(CAN)}).get("job")
+        job = self.claim()
         if not job:
             return False
+        return self.work(job)
+
+    def work(self, job) -> bool:
+        """Run one claimed job (in this process; `run` gives each job its own process)."""
         self.log(f"Job {job['id']}: {job.get('kind', 'backtest')} of {job['strategy']}")
         import tempfile
         from . import stopping
@@ -206,15 +220,45 @@ class Agent:
             self.log(f"Job {job['id']} failed: {e}")
         return True
 
-    def run(self, once: bool = False):
-        self.log(f"Algo Lab helper for {self.cfg['url']} on {self.name}")
+    def run(self, once: bool = False, parallel: int = PARALLEL):
+        """Take jobs from the dashboard, up to `parallel` at once, each in its own process (its own stop file and
+        sweep workers, shared out between the jobs)."""
+        self.log(f"Algo Lab helper for {self.cfg['url']} on {self.name} (up to {parallel} jobs at once)")
+        if once or parallel <= 1:
+            while True:
+                try:
+                    ran = self.once()
+                except Exception as e:  # noqa: BLE001 - the dashboard may be restarting; try again
+                    self.log(f"Could not reach the dashboard: {e}")
+                    ran = False
+                if once:
+                    return
+                if not ran:
+                    time.sleep(POLL_SECONDS)
+        import multiprocessing as mp
+        ctx = mp.get_context("spawn")
+        active: dict = {}
         while True:
-            try:
-                ran = self.once()
-            except Exception as e:  # noqa: BLE001 - the dashboard may be restarting; try again
-                self.log(f"Could not reach the dashboard: {e}")
-                ran = False
-            if once:
-                return
-            if not ran:
-                time.sleep(POLL_SECONDS)
+            for jid, proc in list(active.items()):
+                if not proc.is_alive():
+                    proc.join()
+                    del active[jid]
+            job = None
+            if len(active) < parallel:
+                try:
+                    job = self.claim(busy=list(active))
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"Could not reach the dashboard: {e}")
+            if job:
+                proc = ctx.Process(target=_work_in_child, args=(self.cfg, job, parallel), daemon=False)
+                proc.start()
+                active[job["id"]] = proc
+                continue
+            time.sleep(POLL_SECONDS)
+
+
+def _work_in_child(cfg: dict, job: dict, parallel: int) -> None:
+    """One job in its own process: its own sign-in, stop file and share of the sweep workers."""
+    import os
+    os.environ["ALGOLAB_JOBS_AT_ONCE"] = str(max(1, int(parallel)))
+    Agent(cfg=cfg).work(job)

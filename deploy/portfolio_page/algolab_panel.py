@@ -4502,6 +4502,22 @@ def backtest_sweep_page():
     return Response(SWEEP_PAGE, mimetype="text/html")
 
 
+def _bt_fingerprint(job: dict) -> str:
+    """The settings that make two runs the same backtest (not the data set): compared runs show it."""
+    import hashlib
+    keys = ("strategy", "params", "fills", "min_volume", "from", "to", "kind", "grid", "split", "folds", "preset")
+    return hashlib.sha1(json.dumps({k: job.get(k) for k in keys}, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def _bt_put(job: dict) -> None:
+    (BT_JOBS / f"{job['id']}.json").write_text(json.dumps(job, indent=1))
+    if job.get("target") == "mac":                         # the Mac helper collects it (/api/lab-agent/claim)
+        return
+    tmp = BT_JOBS / f".{job['id']}.request"                # written beside, moved in whole: the watcher
+    tmp.write_text(json.dumps(job))
+    tmp.rename(BT_QUEUE / f"{job['id']}.json")             # never sees half a file
+
+
 @panel.route("/api/backtest-runner", methods=["GET", "POST"])
 def api_backtest_runner():
     catalog = _catalog()
@@ -4513,8 +4529,11 @@ def api_backtest_runner():
         if strat is None:
             return jsonify(error="Pick a strategy."), 400
         names = {d["name"] for d in _bt_datasets()}
-        if b.get("dataset") not in names:
+        sets = b.get("datasets") if isinstance(b.get("datasets"), list) and b.get("datasets") else [b.get("dataset")]
+        sets = list(dict.fromkeys(str(x) for x in sets if x))[:4]       # the same backtest on each (a group)
+        if not sets or any(x not in names for x in sets):
             return jsonify(error="Pick a data set."), 400
+        b["dataset"] = sets[0]
         start, end = (b.get("from") or "").strip(), (b.get("to") or "").strip()
         if (start and not _BT_DATE.match(start)) or (end and not _BT_DATE.match(end)) or (start and end and end < start):
             return jsonify(error="Dates must be YYYY-MM-DD, the end after the start."), 400
@@ -4575,7 +4594,7 @@ def api_backtest_runner():
                 n_folds = 0
             params = {k: v for k, v in params.items() if k not in grid}
         queued = [j for j in _bt_jobs(50) if j.get("status") in ("queued", "running")]
-        if len(queued) >= BT_MAX_QUEUED:
+        if len(queued) + len(sets) > BT_MAX_QUEUED:
             return jsonify(error=f"{len(queued)} backtests are already waiting; try again when one finishes."), 429
         jid = _dt.now().strftime("%Y%m%d-%H%M%S") + "-" + base64.b32encode(os.urandom(5)).decode().lower()[:4]
         jid = re.sub(r"[^a-z0-9-]", "a", jid)
@@ -4594,19 +4613,22 @@ def api_backtest_runner():
                "dataset": b["dataset"], "from": start or None, "to": end or None,
                "note": str(b.get("note") or "")[:200], "user": current_user() or "",
                "queued": _dt.now().isoformat(timespec="seconds"), "status": "queued"}
+        job["fingerprint"] = _bt_fingerprint(job)              # same settings, whatever the data set
+        jobs = [job]
+        if len(sets) > 1:                                      # one job per data set, tied by a group
+            job["group"] = "g" + jid
+            for ds in sets[1:]:
+                other = _dt.now().strftime("%Y%m%d-%H%M%S") + "-" + re.sub(
+                    r"[^a-z0-9]", "a", base64.b32encode(os.urandom(5)).decode().lower()[:4])
+                jobs.append({**job, "id": other, "dataset": ds})
         try:
             BT_JOBS.mkdir(parents=True, exist_ok=True)
             BT_QUEUE.mkdir(parents=True, exist_ok=True)
-            (BT_JOBS / f"{jid}.json").write_text(json.dumps(job, indent=1))
-            if target == "mac":                                # the Mac helper collects it (/api/lab-agent/claim)
-                return jsonify(ok=True, job=job)
-            tmp = BT_JOBS / f".{jid}.request"                 # written beside, moved in whole: the watcher
-
-            tmp.write_text(json.dumps(job))
-            tmp.rename(BT_QUEUE / f"{jid}.json")              # never sees half a file
+            for j in jobs:
+                _bt_put(j)
         except OSError as e:
             return jsonify(error=f"Could not ask the server: {e}"), 500
-        return jsonify(ok=True, job=job)
+        return jsonify(ok=True, job=jobs[0], jobs=jobs)
     return jsonify(strategies=catalog, datasets=_bt_datasets(), sec1={"days": [d["day"] for d in _sec1_days()], "keep": _sec1_keep()}, jobs=_bt_jobs(),
                    may_run=can("backtests", "use"), max_queued=BT_MAX_QUEUED, sweep_max=BT_SWEEP_MAX, sweep_max_mac=BT_SWEEP_MAX_MAC, mac=_mac_status())
 
@@ -4800,9 +4822,11 @@ def api_lab_agent_claim():
     # The helper asks for work only when it is idle: a job it still has "running" was lost (the helper restarted,
     # crashed or ran out of memory). Say so on the page instead of leaving it running for ever.
     runner = str(b.get("name") or "Mac")[:40]
+    busy = {str(x) for x in (b.get("busy") or [])[:8]}       # jobs the helper still runs (two at once): not lost
     for f in BT_JOBS.glob("*.json"):
         j = _json(f)
-        if j and j.get("target") == "mac" and j.get("status") == "running" and j.get("runner", runner) == runner:
+        if j and j.get("target") == "mac" and j.get("status") == "running" and j.get("runner", runner) == runner \
+                and j.get("id") not in busy:
             j.update(status="failed", finished=_dt.now().isoformat(timespec="seconds"),
                      message="The Mac stopped working on it (the helper restarted, or the Mac ran short of memory). "
                              "Send it again; keep the Mac awake and on power.")
@@ -6727,6 +6751,20 @@ except Exception as _e:  # noqa: BLE001 - without it the dashboard keeps its sin
 JOB_PROGRESS_JS = r"""
 function jobDur(sec) { sec = Math.round(sec || 0); if (sec < 60) return sec + " s"; const m = Math.round(sec / 60); if (m < 60) return m + " min";
   const h = Math.floor(m / 60), r = m % 60; return h + " h" + (r ? " " + r + " min" : ""); }
+// The same backtest on other data sets too (a group; compared side by side in Results)
+function dsLabel(d) { return d.sec1 ? "NIFTY 1-second" : String(d.name).replace("_minute", "") + " 1-minute"; }
+function alsoOnRender(sets, main) {
+  const box = document.getElementById("alsoOn");
+  if (!box) return;
+  const keep = new Set([...box.querySelectorAll("input:checked")].map(i => i.value));
+  const others = (sets || []).filter(d => d.name !== main);
+  box.innerHTML = others.length ? `<span class="muted">Also run on:</span> ` + others.map(d =>
+    `<label style="display:inline-flex;align-items:center;gap:4px;margin-right:12px;font-weight:400"><input type="checkbox" value="${esc(d.name)}"${keep.has(d.name) ? " checked" : ""}> ${esc(dsLabel(d))}</label>`).join("")
+    + `<div class="muted" style="font-size:12px">Same settings and dates on each; compare them in Results › the run's group.</div>` : "";
+}
+function alsoOnPicked() {
+  return [...document.querySelectorAll("#alsoOn input:checked")].map(i => i.value);
+}
 // Stop: tap once to arm, again within 4 s to stop (no pop-up dialogs)
 function jobStopBtn(j) {
   if (j.stopping || !(j.status === "queued" || j.status === "running") || !/^(backtest|sweep|compare_period)?$/.test(j.kind || "")) return "";
@@ -6822,6 +6860,7 @@ table.sw{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nu
     <label for="dataset">Index prices</label>
     <select id="dataset"></select>
     <div class="muted" id="sec1Note" style="margin-top:6px"></div>
+    <div id="alsoOn" style="margin-top:6px"></div>
     <div class="two">
       <div><label for="from">From</label><input type="date" id="from"></div>
       <div><label for="to">To</label><input type="date" id="to"></div>
@@ -6897,7 +6936,7 @@ function fill() {
   const want = new URLSearchParams(location.search).get("strategy");
   if (want && D.strategies.some(s => s.name === want)) $("strategy").value = want;
   const td = D.datasets.find(d => d.sec1) || D.datasets.find(d => d.name === "NIFTY_minute"); if (td) $("dataset").value = td.name;   // 1-second first
-  strat(); range();
+  strat(); range(); alsoOnRender(D.datasets, $("dataset").value);
   applyPreset((k, v) => { const el = $("p_" + k); if (!el) return; if (el.type === "checkbox") el.checked = !!v; else el.value = v; });
   if (!D.may_run) { $("run").disabled = true; $("err").textContent = "This login may look at backtests but not run them."; }
   if (!D.datasets.length) { $("run").disabled = true; $("err").textContent = "No index prices on the server yet."; }
@@ -7004,7 +7043,7 @@ function sweepBody() {
 async function run(extra) {
   $("err").textContent = "";
   let body;
-  try { body = {strategy: $("strategy").value, dataset: $("dataset").value, from: $("from").value, to: $("to").value,
+  try { body = {strategy: $("strategy").value, dataset: $("dataset").value, datasets: [$("dataset").value, ...alsoOnPicked()], from: $("from").value, to: $("to").value,
                 note: $("note").value, target: TARGET, fills: $("fills").value, min_volume: $("minVol").value, preset: presetFor($("strategy").value), ...(SWEEP && !extra ? sweepBody() : {params: params()}), ...(extra || {})}; } catch (e) { $("err").textContent = e.message; return; }
   $("run").disabled = true;
   try {
@@ -7070,7 +7109,7 @@ function jobs() {
   clearTimeout(timer);
   if (list.some(j => j.status === "queued" || j.status === "running")) timer = setTimeout(load, 5000);
 }
-$("strategy").onchange = strat; $("dataset").onchange = range; $("run").onclick = () => run();
+$("strategy").onchange = strat; $("dataset").onchange = () => { range(); alsoOnRender(D.datasets, $("dataset").value); }; $("run").onclick = () => run();
 $("params").addEventListener("input", count);
 $("target").addEventListener("click", e => { const b = e.target.closest("button"); if (b) target(b.dataset.t); });
 load().catch(e => $("jobs").textContent = "Cannot load: " + e.message);
@@ -7143,6 +7182,7 @@ details summary{cursor:pointer;color:var(--accent);margin-top:6px}
     <label for="strategy">Strategy</label><select id="strategy"></select>
     <label for="dataset">Index prices</label><select id="dataset"></select>
     <div class="muted" id="dsNote" style="margin-top:6px"></div>
+    <div id="alsoOn" style="margin-top:6px"></div>
     <div class="two">
       <div><label for="from">From</label><input type="date" id="from"></div>
       <div><label for="to">To</label><input type="date" id="to"></div>
@@ -7261,7 +7301,7 @@ function fill() {
   const td = D.datasets.find(d => d.sec1) || D.datasets.find(d => d.name === "NIFTY_minute"); if (td) $("dataset").value = td.name;   // 1-second first
   const want = new URLSearchParams(location.search).get("strategy");
   if (want && D.strategies.some(s => s.name === want)) $("strategy").value = want;
-  strat(); range();
+  strat(); range(); alsoOnRender(D.datasets, $("dataset").value);
   applyPreset((k, v) => { const el = $("f_" + k); if (!el) return; if (el.type === "checkbox") el.checked = !!v; else el.value = v; }, count);
   if (new URLSearchParams(location.search).get("mode") === "best") mode("best");
   const j = new URLSearchParams(location.search).get("job"); if (j) openJob(j);
@@ -7398,7 +7438,7 @@ async function run() {
   $("err").textContent = "";
   let g;
   try { g = gather(); } catch (e) { $("err").textContent = e.message; return; }
-  const body = {kind: "sweep", strategy: $("strategy").value, dataset: $("dataset").value, from: $("from").value, to: $("to").value,
+  const body = {kind: "sweep", strategy: $("strategy").value, dataset: $("dataset").value, datasets: [$("dataset").value, ...alsoOnPicked()], from: $("from").value, to: $("to").value,
                 split: MODE === "sweep" && $("useSplit").checked && +$("folds").value === 0 ? $("split").value : "", folds: MODE === "best" ? +$("bFolds").value : +$("folds").value,
                 ...(MODE === "best" ? {optimise: true, lock_days: +$("bLock").value, max_dd: +$("bDd").value, min_cycles: +$("bCyc").value} : {}), target: TARGET, fills: $("fills").value, min_volume: $("minVol").value, grid: g.grid, params: g.params, preset: presetFor($("strategy").value)};
   $("run").disabled = true;
@@ -7537,7 +7577,7 @@ function csv() {
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n")], {type: "text/csv"}));
   a.download = `${j.sweep || "sweep"}.csv`; a.click();
 }
-$("strategy").onchange = strat; $("dataset").onchange = () => { range(); };
+$("strategy").onchange = strat; $("dataset").onchange = () => { range(); alsoOnRender(D.datasets, $("dataset").value); };
 $("from").onchange = splitDefault; $("to").onchange = splitDefault;
 $("useSplit").onchange = () => { $("split").disabled = !$("useSplit").checked; };
 var MODE = "sweep";

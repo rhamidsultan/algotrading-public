@@ -15,7 +15,7 @@ def test_backtests_page_overview_style():
     for el in ('id="runs"', 'id="pnl"', 'id="dd"', 'id="btnLegs"', 'id="btnLog"', 'id="btnDelete"', 'id="cycles"', "const ICONS",
                "/api/backtests", "run.py publish", "data-cmp"):
         assert el in html, el
-    assert html.count("<table") == 2                                # the legs detail and the breakdown
+    assert html.count("<table") == 3                                # the legs detail, the breakdown, day by day
 
 
 def test_each_cycle_opens_to_its_trades(tmp_path, monkeypatch):
@@ -62,5 +62,14 @@ def test_results_are_picked_by_strategy_in_sections_that_fold():
     assert 'id="stratSel"' in html and "All strategies" in html and "?strategy=" in html
     assert "const shown = () => runs.filter(r => !strat || r.strategy === strat)" in html
     folds = re.findall(r'<details class="card sec[^"]*"[^>]*data-k="(\w+)"', html)
-    assert folds == ["runs", "sweeps", "chart", "calendar", "breakdown", "cycles", "settings", "figures"]
+    assert folds == ["runs", "sweeps", "days", "chart", "calendar", "breakdown", "cycles", "settings", "figures"]
     assert 'store.set("open." + d.dataset.k' in html
+
+
+def test_results_open_a_group_of_data_sets_side_by_side():
+    """Runs of one backtest on several data sets: tagged by data set, opened together, compared day by day with
+    each run's fills for a chosen day (checked in a browser with a 1-second and a 1-minute run)."""
+    html = (TPL / "backtests.html").read_text()
+    assert 'data-group="${esc(r.group)}"' in html and "Compare its data sets" in html
+    assert 'id="daysCard"' in html and "async function drawDays()" in html and "first difference" in html
+    assert 'dsTag(r.dataset)' in html

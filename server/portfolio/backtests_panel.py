@@ -108,7 +108,8 @@ def backtests_list():
                          "dataset": m.get("dataset"), "from": m.get("from"), "to": m.get("to"),
                          "data_from": m.get("data_from"), "data_to": m.get("data_to"),
                          "note": m.get("note", ""), "code": m.get("code"), "params": m.get("params", {}),
-                         "capital": _capital(m), "metrics": {k: mt.get(k) for k in LIST_METRICS}})
+                         "capital": _capital(m), "metrics": {k: mt.get(k) for k in LIST_METRICS},
+                         "group": m.get("group"), "fingerprint": m.get("fingerprint")})
     return jsonify(runs=runs)
 
 
