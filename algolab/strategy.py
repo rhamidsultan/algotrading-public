@@ -54,6 +54,11 @@ class Strategy:
         The other legs are kept. The default needs nothing: ctx.close() only closes what is held. A strategy that
         re-enters or rolls a leg overrides this so the leg Hamid closed is not traded again in that trade."""
 
+    def on_stop_filled(self, ctx, contract, qty: int, price: float) -> None:
+        """Live: the leg's SL order at Zerodha bought `qty` of `contract` at `price` (its stop exit, booked). A strategy
+        that keeps its own leg state (stops, re-entries, moving the other leg's stop) treats it as its own stop hitting.
+        The default needs nothing (as when the session's risk rules close a leg)."""
+
     def leg_levels(self, ctx) -> dict:
         """Each open leg's own exit levels, for the card, the log and the P&L chart: {contract label: {"sl": price,
         "target": price}} (either may be missing). The default: none (the session still shows its risk-rule stops

@@ -1201,7 +1201,7 @@ def test_paper_session_keeps_its_orders_and_stops(tmp_path, monkeypatch):
 def test_live_market_orders_and_the_stop_follows_the_trail():
     k = FakeOrders(date(2026, 10, 13))
     k.modify_order = lambda variety, order_id, price=None, trigger_price=None, **kw: k.orders[order_id].update(price=price, trigger=trigger_price)
-    b, e = _live_broker(k, order_type="market", max_chase_pct=5)
+    b, e = _live_broker(k, order_type="market", max_chase_pct=5, sl_orders=False)   # the old protective mode
     c = Contract("NIFTY", e, 24300, "CE")
     b.execute(NOW, c, "SELL", 65, Quote(20.0, bid=19.9, ask=20.1, source="market"), "Entry", "g1")
     assert k.sent()[0]["price"] == pytest.approx(18.9)                       # one limit 5% through the bid: fills at once
@@ -1222,7 +1222,7 @@ def test_framework_trailing_moves_the_zerodha_stop():
     from algolab.risk import RiskManager
     k = FakeOrders(date(2026, 10, 13))
     k.modify_order = lambda variety, order_id, price=None, trigger_price=None, **kw: k.orders[order_id].update(price=price, trigger=trigger_price)
-    b, e = _live_broker(k)
+    b, e = _live_broker(k, sl_orders=False)   # sl_orders: the session moves it (test_sl_orders)
     b.FOLLOW_EVERY = 0
     c = Contract("NIFTY", e, 24300, "CE")
     b.execute(NOW, c, "SELL", 65, Quote(20.0, bid=20.0, ask=20.1, source="market"), "Entry", "g1")
