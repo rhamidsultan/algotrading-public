@@ -311,8 +311,12 @@ class Session:
         self._failing: dict = {}         # kind of Zerodha check -> (failing since, alert sent)
         if self.mode != "paper":
             self._log(f"Session in {self.mode.upper()} mode: max {self.live.max_lots} lot(s) per order, "
-                      f"daily loss limit Rs {self.live.daily_loss_limit:,.0f}, protective stops "
-                      f"{'at ' + format(self.live.protect_mult, 'g') + 'x' if self.live.protect_mult > 0 else 'off'}; orders "
+                      f"daily loss limit Rs {self.live.daily_loss_limit:,.0f}, "
+                      + (("each sold leg's SL as its stop order at Zerodha (moved with it; "
+                          f"{format(self.live.protect_mult, 'g')}x until the leg has an SL); " if self.live.sl_orders else
+                          f"protective stops at {format(self.live.protect_mult, 'g')}x; ") if self.live.protect_mult > 0
+                         else "no stop orders at Zerodha; ")
+                      + "orders "
                       f"{'market (one limit ' + format(self.live.max_chase_pct, 'g') + '% through)' if self.live.order_type == 'market' else 'limit, re-priced for up to ' + str(self.live.chase_seconds) + ' s'}")
 
     def _log(self, msg: str) -> None:
@@ -431,6 +435,13 @@ class Session:
                 self.strategy.on_outside_close(self.stepper.ctx, c, qty)
             except Exception as e:  # noqa: BLE001 - the booking stands; the strategy goes on with what it holds
                 self._log(f"Strategy note on {c.label} closed in Kite failed: {type(e).__name__}: {e}")
+        hits = getattr(self.broker, "stop_exits", None)  # legs bought by their SL order at Zerodha: their stop exit
+        while hits:
+            c, qty, px = hits.pop(0)
+            try:
+                self.strategy.on_stop_filled(self.stepper.ctx, c, qty, px)
+            except Exception as e:  # noqa: BLE001
+                self._log(f"Strategy note on {c.label} SL at Zerodha failed: {type(e).__name__}: {e}")
 
     def _sync_requested(self, now) -> bool:
         """Sync with Zerodha from the dashboard (the SYNC file): book legs squared off in Kite now, without waiting
@@ -725,6 +736,18 @@ class Session:
                 out[c.label] = lv
         return out
 
+    def _send_sls(self, ctx, levels: dict) -> None:
+        """Live (settings sl_orders): each sold leg's SL now goes to its stop order at Zerodha (LiveBroker.set_leg_sl:
+        modified when it moves, notified). A failure is logged: the engine's own SL still applies."""
+        for c, p in list(self.broker.positions.items()):
+            sl = (levels.get(c.label) or {}).get("sl")
+            if p.qty >= 0 or not sl:
+                continue
+            try:
+                self.broker.set_leg_sl(c, float(sl), ctx.now)
+            except Exception as e:  # noqa: BLE001 - never stops the strategy (its exits)
+                self._log(f"SL order for {c.label} not moved: {type(e).__name__}: {e}")
+
     def _log_levels(self, levels: dict) -> None:
         """The activity log says each leg's SL / target when it opens, and each move (a trail)."""
         prev = getattr(self, "_levels_seen", {})
@@ -759,6 +782,9 @@ class Session:
     def _after_bar(self, ctx, point) -> None:
         b = self.broker
         levels = self._levels(ctx)
+        if self.mode in ("shadow", "live") and hasattr(b, "set_leg_sl"):
+            self._send_sls(ctx, levels)
+            levels = self._levels(ctx)                   # with the stop orders where they are now
         self._log_levels(levels)
         minute = point[0].replace(second=0, microsecond=0)
         if minute != self._minute:   # the account-value history keeps one point a minute

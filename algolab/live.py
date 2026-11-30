@@ -90,6 +90,8 @@ class LiveSettings:
     close_retry_seconds: int = 60    # a closing order not filled in chase_seconds keeps going this much longer
     close_max_through_pct: float = 30.0  # ...at most this far through the best price (a limit still fills at the best
     #                                      price there is: this only bounds a fill into an empty book)
+    sl_orders: bool = True           # a sold leg's stop order at Zerodha holds the leg's own SL (moved with it, both
+    #                                  ways); its fill is the leg's stop exit. Off: a protective stop at protect_mult x
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "LiveSettings":
@@ -231,6 +233,9 @@ class LiveBroker(PaperBroker):
         self._sync_seen: set = set()               # symbols seen with less at Zerodha, no Kite order found yet
         self.stop_ceiling: dict[str, tuple] = {}   # label -> (day, upper circuit limit Zerodha named for its stop)
         self.outside: list = []                    # (contract, units) closed in Kite, for the strategy (on_outside_close)
+        self.sl_level: dict[str, float] = {}       # label -> the leg's SL held by its stop order at Zerodha (sl_orders)
+        self.stop_exits: list = []                 # (contract, units, price) bought by their SL at Zerodha, for the strategy
+        self._follow_oid: dict[str, str] = {}      # label -> the stop order its move count is for
         self.exit_edits: dict[str, dict] = {}      # trade key -> {"was", "price", "by", "at"}: exit prices edited by hand
 
     # wiring to the live feed (its Zerodha client and contract list)
@@ -249,7 +254,7 @@ class LiveBroker(PaperBroker):
         d["live"] = {"protect": self.protect, "protect_level": self.protect_level, "orders_today": self.orders_today,
                      "protect_day": self.protect_day, "renew": sorted(self.renew), "pending_stop": self.pending_stop,
                      "synced": dict(list(self.synced.items())[-200:]), "empty_sync_at": self._empty_sync_at,
-                     "exit_edits": self.exit_edits,
+                     "exit_edits": self.exit_edits, "sl_level": self.sl_level,
                      "released": self.released, "working": self.working, "contracts": {k: c.to_dict() for k, c in self.contracts.items()}}
         return d
 
@@ -258,6 +263,7 @@ class LiveBroker(PaperBroker):
         live = d.get("live") or {}
         self.protect = dict(live.get("protect", {}))
         self.protect_level = {k: float(v) for k, v in (live.get("protect_level") or {}).items()}
+        self.sl_level = {k: float(v) for k, v in (live.get("sl_level") or {}).items()}
         self.released = {k: float(v) for k, v in (live.get("released") or {}).items()}
         self.protect_day = dict(live.get("protect_day") or {})
         self.renew = set(live.get("renew") or [])
@@ -479,7 +485,10 @@ class LiveBroker(PaperBroker):
             stop = self._order_last(oid, self.protect_day.get(c.label), day) if oid else {}
             gone_stop = str(stop.get("status", "")).upper() == "GONE"
             if not gone_stop and (str(stop.get("status", "")).upper() == "COMPLETE" or int(stop.get("filled_quantity") or 0)):
+                n_sl = self._sl_exits()
                 self._cancel_protect(c, now)               # its own stop bought it: booked as the stop's fill
+                if self._sl_exits() > n_sl:                # the leg's SL at Zerodha: its stop exit, not a halt
+                    continue
                 raise Halt(f"Protective stop filled at Zerodha for {c.label}")
             used, got, avg = self._kite_closes(sym, side, gone, since=pos.opened_at)
             if got < gone and not explicit:
@@ -496,8 +505,10 @@ class LiveBroker(PaperBroker):
                     self._drop_stop(c.label)               # ended with an earlier day
                     if got < gone:
                         note = " (its stop of an earlier day may have bought it: check the price)"
-                n = len(self.fills)
+                n, n_sl = len(self.fills), self._sl_exits()
                 if self._cancel_protect(c, now) or len(self.fills) > n:
+                    if self._sl_exits() > n_sl:            # the leg's SL at Zerodha bought it: its stop exit
+                        continue
                     raise Halt(f"Protective stop filled at Zerodha for {c.label}")
             est = None
             if got < gone:
@@ -809,7 +820,7 @@ class LiveBroker(PaperBroker):
         """A short leg that grew (a late fill) while it had a stop: replace the stop so it covers the whole leg."""
         if contract.label not in self.protect or self.s.mode != "live":
             return
-        n = len(self.fills)
+        n, n_sl = len(self.fills), self._sl_exits()
         whole = False
         try:
             whole = self._cancel_protect(contract, now or ist_now())
@@ -817,7 +828,7 @@ class LiveBroker(PaperBroker):
             self.notify("Protective stop not resized", f"{contract.label}: {e}")
         if not whole:
             self._reprotect(contract, sym)
-        if len(self.fills) > n:      # the old stop had filled (the market ran far): as a stop fill at a check
+        if len(self.fills) > n and self._sl_exits() == n_sl:   # a protective stop had filled (the market ran far)
             raise Halt(f"Protective stop filled at Zerodha for {contract.label}")
 
     def _touch(self, sym: str, side: str) -> tuple[float | None, float | None]:
@@ -1266,8 +1277,8 @@ class LiveBroker(PaperBroker):
         trigger down to it, so the latest stop holds at the exchange even if the server stops. Never loosens it."""
         label = contract.label
         cur = self.protect_level.get(label)
-        if level is None or cur is None or label not in self.protect:
-            return
+        if self.s.sl_orders or level is None or cur is None or label not in self.protect:
+            return                                       # sl_orders: the session moves it to the leg's SL (set_leg_sl)
         trig = round(math.ceil(round(level / self.tick, 6)) * self.tick, 2)
         if trig >= cur - self.tick / 2:
             return
@@ -1293,10 +1304,84 @@ class LiveBroker(PaperBroker):
         self._follow_n[label] = self._follow_n.get(label, 0) + 1
         self.log(f"Protective stop {self.protect[label]}: trigger moved to {trig:.2f} (trailing)")
 
+    def set_leg_sl(self, contract, level: float | None, now=None) -> None:
+        """SL orders at Zerodha (settings sl_orders): the stop order of a sold leg holds the leg's own SL, so the
+        exchange has the real stop even if the server stops. Called at each update with the leg's SL now (the
+        strategy's own and the session's risk rules, the nearer of the two): the order's trigger is modified to it,
+        up or down (a trail, a stop moved to cost). Not moved when the price is already at or past it (a buy stop must
+        trigger above the market; the engine buys the leg back itself), more often than FOLLOW_EVERY, or more than
+        FOLLOW_MAX times per order (Zerodha limits changes to one order). Each move is logged and notified."""
+        if not self.s.sl_orders or level is None or level <= 0:
+            return
+        label = contract.label
+        pos = self.positions.get(contract)
+        if pos is None or pos.qty >= 0 or label not in self.protect or label in self.pending_stop:
+            return
+        trig = round(math.ceil(round(level / self.tick, 6)) * self.tick, 2)
+        cur = self.protect_level.get(label)
+        if cur is not None and abs(trig - cur) < self.tick / 2:
+            if label not in self.sl_level:
+                self.sl_level[label] = trig
+            return
+        oid = self.protect[label]
+        if self._follow_oid.get(label) != oid:           # a new stop order: its own count of changes
+            self._follow_oid[label] = oid
+            self._follow_n[label] = 0
+        clock = _time.time()
+        if clock - self._follow_at.get(label, 0.0) < self.FOLLOW_EVERY:
+            return
+        if self._follow_n.get(label, 0) >= self.FOLLOW_MAX:
+            if ("sl max", label, oid) not in self._told:
+                self._told.add(("sl max", label, oid))
+                self.notify("Algo Lab: SL at Zerodha not moved", f"{label}: its stop order {oid} was changed "
+                            f"{self.FOLLOW_MAX} times (Zerodha's limit); it stays at {cur:.2f}. The engine's SL "
+                            f"{trig:.2f} still applies.")
+            return
+        self._follow_at[label] = clock
+        first = label not in self.sl_level
+        if self.s.mode != "live":
+            self.protect_level[label], self.sl_level[label] = trig, trig
+            self.log(f"SHADOW (not sent): SL order for {label} at trigger {trig:.2f}")
+            return
+        sym = self.symbol_of(contract)
+        px = self._fresh_price(sym, "BUY") if sym else None
+        if px is not None and trig <= px + self.tick / 2:
+            if ("sl past", label, trig) not in self._told:
+                self._told.add(("sl past", label, trig))
+                self.log(f"SL {trig:.2f} for {label} is at or below the price now ({px:.2f}): the order at Zerodha "
+                         f"stays at {cur:.2f}; the engine buys the leg back itself")
+            return
+        limit = round(math.ceil(round(trig * 1.1 / self.tick, 6)) * self.tick, 2)
+        top = self._ceiling_of(label)
+        if top is not None:                              # never above the circuit limit Zerodha named
+            if trig > top:
+                return                                   # beyond the circuit: the protective stop stays
+            limit = round(max(trig, min(limit, math.floor(round(top / self.tick, 6)) * self.tick)), 2)
+        try:
+            self.kite.modify_order(variety="regular", order_id=oid, trigger_price=trig, price=limit)
+        except Exception as e:  # noqa: BLE001 - the engine's own stop still works; say so once per level
+            self._follow_n[label] = self._follow_n.get(label, 0) + 1
+            if ("sl fail", label, trig) not in self._told:
+                self._told.add(("sl fail", label, trig))
+                self.notify("Algo Lab: SL at Zerodha not moved", f"{label}: {e}. It stays at "
+                            f"{cur:.2f}; the engine's SL {trig:.2f} still applies.")
+            return
+        self._follow_n[label] = self._follow_n.get(label, 0) + 1
+        self.protect_level[label], self.sl_level[label] = trig, trig
+        if first:
+            msg = f"{label}: SL order {oid} at Zerodha, trigger {trig:.2f} (limit {limit:.2f})"
+            self.log(msg)
+            self.notify("Algo Lab: SL placed at Zerodha", msg)
+        else:
+            msg = f"{label}: SL order {oid} moved {cur:.2f} -> {trig:.2f}"
+            self.log(msg)
+            self.notify("Algo Lab: SL moved at Zerodha", msg)
+
     def _drop_stop(self, label: str, keep_level: bool = True) -> None:
         """Forget a stop that is no longer at Zerodha; its trigger is kept for the one placed again (_reprotect)."""
         self.protect.pop(label, None)
         self.protect_day.pop(label, None)
+        self.sl_level.pop(label, None)                   # a stop placed again is tagged again at the next update
         level = self.protect_level.pop(label, None)
         if keep_level and level is not None:
             self.released[label] = level
@@ -1348,9 +1433,8 @@ class LiveBroker(PaperBroker):
                    "its stop is still at Zerodha. Check Kite.")
             self.notify("Protective stop not cancelled", msg)
             raise CancelFailed(msg)
-        self._drop_stop(contract.label, keep_level=status == "CANCELLED")
         filled = int(last.get("filled_quantity") or 0)
-        if status == "COMPLETE" or filled:
+        if status == "COMPLETE" or filled:               # booked first: it knows whether it held the leg's SL
             pos = self.positions.get(contract)
             if pos is not None and filled:
                 last = {**last, "filled_quantity": min(filled, abs(pos.qty))}
@@ -1359,6 +1443,7 @@ class LiveBroker(PaperBroker):
                 self.log(f"Protective stop {oid} for {contract.label} filled {filled} before it was cancelled")
                 self.notify("Protective stop partly filled", f"{contract.label}: {filled} bought by stop {oid}; "
                             "the rest is bought back now.")
+        self._drop_stop(contract.label, keep_level=status == "CANCELLED")
         return contract not in self.positions
 
     def cancel_all_protective(self, now) -> list:
@@ -1408,14 +1493,30 @@ class LiveBroker(PaperBroker):
             self._drop_stop(label, keep_level=False)
         return problems
 
-    def _record_stop(self, contract, last, now) -> None:
+    def _record_stop(self, contract, last, now) -> bool:
+        """Book what a stop order at Zerodha bought. True if it held the leg's own SL (sl_orders): then it is the leg's
+        stop exit (the strategy hears of it, stop_exits), not a protective stop that means the market ran far."""
         pos = self.positions.get(contract)
         if pos is None:
-            return
+            return False
         qty = int(last.get("filled_quantity") or abs(pos.qty))
         px = float(last.get("average_price") or 0)
         cost = self.schedule.at(now).order_cost("BUY", px * qty)
-        self._apply(now, contract, "BUY", qty, px, cost, "Protective stop at Zerodha", pos.group, "live")
+        sl = self.sl_level.pop(contract.label, None)
+        why = f"Leg SL at Zerodha {sl:.2f}" if sl is not None else "Protective stop at Zerodha"
+        self._apply(now, contract, "BUY", qty, px, cost, why, pos.group, "live")
+        if sl is None:
+            return False
+        self.stop_exits.append((contract, qty, px))
+        left = self.positions.get(contract)
+        msg = (f"{contract.label}: {qty} bought at {px:.2f} by its SL order (trigger {sl:.2f}), order "
+               f"{last.get('order_id', '')}" + (f"; {abs(left.qty)} still held" if left is not None else ""))
+        self.log("SL hit at Zerodha: " + msg)
+        self.notify("Algo Lab: SL hit at Zerodha", msg)
+        return True
+
+    def _sl_exits(self) -> int:
+        return len(self.stop_exits)
 
     def check_protective_stops(self, now, from_stream: bool = False) -> None:
         """A protective stop that filled (fully, or in part before it was cancelled) means the market ran far: record
@@ -1469,11 +1570,18 @@ class LiveBroker(PaperBroker):
             if status == "GONE":
                 gone.append((label, oid, c))
             elif status == "COMPLETE" or (status in ("REJECTED", "CANCELLED") and filled):
+                real = False
                 if c is not None:
                     pos = self.positions[c]
-                    self._record_stop(c, {**last, "filled_quantity": min(filled or abs(pos.qty), abs(pos.qty))}, now)
+                    real = self._record_stop(c, {**last, "filled_quantity": min(filled or abs(pos.qty), abs(pos.qty))}, now)
+                else:
+                    self.sl_level.pop(label, None)
                 self._drop_stop(label, keep_level=False)
-                hit.append(label)
+                if not real:
+                    hit.append(label)
+                elif c in self.positions and self.positions[c].qty < 0:      # filled in part: the rest keeps its SL
+                    self.released[label] = float(last.get("trigger_price") or 0) or self.released.get(label, 0)
+                    self._reprotect(c, self.symbol_of(c))
             elif status in ("REJECTED", "CANCELLED"):
                 self._drop_stop(label, keep_level=False)
                 top = self._named_ceiling(last.get("status_message") or "")

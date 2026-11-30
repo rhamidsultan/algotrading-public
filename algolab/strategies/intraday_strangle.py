@@ -129,6 +129,24 @@ class IntradayStrangle(Strategy):
                 leg.update(open=True, sold=f.price, stop=f.price * (1 + p.leg_stop_pct / 100),
                            reentries=leg["reentries"] + 1)
 
+    def on_stop_filled(self, ctx, contract, qty, price) -> None:
+        """Live: the leg's SL order at Zerodha bought it: the same as its stop hitting here (out, may re-enter; the
+        other leg's stop moves to its sold price with trail_to_cost). Nothing when this strategy closed it itself."""
+        d = self.day
+        if not d or d.get("skip") or contract in ctx.positions:
+            return
+        right = contract.right
+        leg = d.get("legs", {}).get(right)
+        if leg is None or leg.get("strike") != contract.strike or not leg.get("open"):
+            return
+        leg["open"] = False
+        ctx.log(f"Leg stop {right}: bought at {price:.2f} by its SL order at Zerodha")
+        if self.p.trail_to_cost:
+            for other_r, other in d["legs"].items():
+                if other_r != right and other["open"] and other["stop"] > other["sold"]:
+                    other["stop"] = other["sold"]
+                    ctx.log(f"{other_r} stop moved to its sold price {other['sold']:.2f}")
+
     def leg_levels(self, ctx) -> dict:
         d = self.day or {}
         out = {}

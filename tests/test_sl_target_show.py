@@ -12,7 +12,8 @@ def test_the_session_logs_shows_and_records_each_legs_sl(tmp_path, monkeypatch):
     paper.run_group(cfg, want, "kite", max_bars=3)
     s = paper.read_state(sid)
     legs = {p["Contract"][-2:]: p for p in s["positions"]}
-    assert legs["CE"]["SL"] > legs["CE"]["Avg price"] and legs["CE"]["Zerodha SL"] > legs["CE"]["SL"]
+    # 30 Nov: the stop order at Zerodha holds the leg's SL itself (sl_orders), not a protective stop above it
+    assert legs["CE"]["SL"] > legs["CE"]["Avg price"] and legs["CE"]["Zerodha SL"] == legs["CE"]["SL"]
     assert any(" CE: SL " in x and "Zerodha stop" in x for x in s["logs"])
     rows = (paper.Slot(sid).dir / "levels.csv").read_text().splitlines()
     assert rows[0] == "time,at_sl,at_target" and len(rows) >= 2

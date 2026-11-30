@@ -119,3 +119,4 @@ Dated, newest first. One line each; link the pull request when there is one.
 - 2026-11-29 — Strict data: an order with no price rests until the data set has one (instead of all-or-none entries, proposal 2): strategies stay unchanged, and with 1-second data a strike counts only once traded, so a leg without a price is rare (Claude, under Hamid's go-ahead).
 - 2026-11-29 — One backtest on up to 4 data sets at once, compared day by day; the Mac helper runs 2 jobs at once (plan step 7, Hamid).
 - 2026-11-29 — Sweeps on several data sets: Results says whether the best settings agree, and whether each set's best is in the others' top 3 (plan step 8, Hamid).
+- 2026-11-30 — Live: each sold leg's actual SL is placed as its stop order at Zerodha and modified whenever the SL moves; its fill is the leg's normal stop exit; SL placed / moved / hit are notified (Hamid).

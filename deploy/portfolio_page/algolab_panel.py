@@ -976,7 +976,9 @@ def api_start():
                     "max_orders_per_day": int(raw.get("max_orders_per_day", 40)),
                     "protect_mult": float(raw.get("protect_mult", 3)),
                     # per session: place an order above max lots with a warning instead of stopping (algolab/live.py)
-                    "allow_over_max_lots": raw.get("allow_over_max_lots") in (True, "true", "1", 1, "on")}
+                    "allow_over_max_lots": raw.get("allow_over_max_lots") in (True, "true", "1", 1, "on"),
+                    # each sold leg's SL as its stop order at Zerodha, moved with it (algolab/live.py set_leg_sl)
+                    "sl_orders": raw.get("sl_orders", True) not in (False, "false", "0", 0, "off")}
         except (TypeError, ValueError):
             return jsonify(error="Check the live-trading limits: they must be numbers."), 400
         if live["max_lots"] < 1 or live["max_orders_per_day"] < 1:
@@ -1040,7 +1042,7 @@ def _target():
     return _slot(str(body.get("id", "")))
 
 
-LIVE_KEYS = ("max_lots", "daily_loss_limit", "max_orders_per_day", "protect_mult", "allow_over_max_lots")
+LIVE_KEYS = ("max_lots", "daily_loss_limit", "max_orders_per_day", "protect_mult", "allow_over_max_lots", "sl_orders")
 
 
 @panel.route("/api/paper/recheck", methods=["POST"])
