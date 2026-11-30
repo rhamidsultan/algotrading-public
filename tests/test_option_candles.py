@@ -147,3 +147,18 @@ def test_zerodha_candles_win_over_built_ones(tmp_path):
     store2 = OptionStore("NIFTY", root=tmp_path / "options")
     store2.minute_root, store2.sec1_minute_root = tmp_path / "z" / "NIFTY", tmp_path / "s" / "NIFTY"
     assert store2.price(c, datetime(2026, 11, 17, 10, 23)) == 100.0
+
+
+def test_strikes_and_expiries_are_listed_from_built_candles_too(tmp_path):
+    """30 Oct and 6 Nov: the ATM strike had only candles built from the 1-second recordings, so a 1-minute
+    backtest did not list it and sold a strike 300 points away. Built candles now count when listing."""
+    store = OptionStore("NIFTY", root=tmp_path / "options")
+    store.minute_root = tmp_path / "z" / "NIFTY"
+    store.sec1_minute_root = tmp_path / "s" / "NIFTY"
+    times = pd.date_range("2026-10-30 09:15", periods=120, freq="1min")
+    frame = pd.DataFrame({"time": times, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1, "oi": 1})
+    for k in range(store.MIN_CONTRACTS_PER_DAY):
+        oc.save(oc.path("NIFTY", date(2026, 11, 3), 23000 + 50 * k, "CE", tmp_path / "s"), frame)
+    assert 23000 in store.strikes_on(date(2026, 11, 3), "CE", date(2026, 10, 30))
+    assert store.expiries_on(date(2026, 10, 30)) == [date(2026, 11, 3)]
+    assert date(2026, 10, 30) in store.real_days()
