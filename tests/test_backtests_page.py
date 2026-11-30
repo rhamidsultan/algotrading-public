@@ -79,3 +79,11 @@ def test_results_show_a_sweep_group_with_whether_the_best_settings_agree():
     html = (TPL / "backtests.html").read_text()
     assert "function sweepAgree(xs)" in html and "function sweepGroup(xs)" in html
     assert "Best settings agree on every data set." in html and "in the others' top 3" in html
+
+
+def test_backtest_times_stay_in_market_time():
+    """A cycle header showed 07:20 → 12:45 for legs at 09:50 → 15:15 when the dashboard showed Qatar time:
+    backtest times are written as recorded (India market time), not moved to the device's zone."""
+    html = (TPL / "backtests.html").read_text()
+    body = html.split("function when(s) {", 1)[1].split("\n}", 1)[0]
+    assert "new Date" not in body and "toLocale" not in body

@@ -251,11 +251,13 @@ const lakh = v => { v = num(v); if (v === null) return "–"; const a = Math.abs
 const cls = v => num(v) === null ? "" : (num(v) > 0 ? "up" : num(v) < 0 ? "down" : "");
 const title = s => TITLES[s] || s;
 const day = s => s ? String(s).slice(0, 10) : "";
+// backtest times are market times (India): shown as written, never moved to the device's zone, so a cycle's
+// "09:50 → 15:15" matches its legs whatever time zone the dashboard is set to show
+const MON3 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 function when(s) {
   if (!s) return "";
-  const d = new Date(String(s).replace(" ", "T"));
-  return isNaN(d) ? s : d.toLocaleDateString("en-IN", {day: "numeric", month: "short", year: "2-digit"}) +
-    (String(s).length > 10 ? " " + d.toLocaleTimeString("en-IN", {hour: "2-digit", minute: "2-digit", hour12: false}) : "");
+  const m = /^(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d:\d\d))?/.exec(String(s));
+  return !m ? s : `${+m[3]} ${MON3[+m[2] - 1]} ${m[1].slice(2)}` + (m[4] ? " " + m[4] : "");
 }
 // "12 Mar 26 09:20 → 15:10" when a cycle opens and closes the same day
 function span2(a, b) { const x = when(a), y = when(b);
