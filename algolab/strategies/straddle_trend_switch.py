@@ -171,6 +171,24 @@ class StraddleTrendSwitch(Strategy):
         if "trend" in kinds:
             self.trend_on = False
 
+    def zerodha_sls(self, ctx) -> dict:
+        """Live: each trend leg's trailing stop (peak less trend_trail_pct) as a SL SELL at Zerodha, moved as the peak
+        rises. Not used by backtests (the strategy checks its trail once per check_seconds there and here)."""
+        if self.p.trend_trail_pct <= 0:
+            return {}
+        return {leg["c"].label: round(leg["peak"] * (1 - self.p.trend_trail_pct / 100), 2)
+                for leg in self.legs.values() if leg["kind"] == "trend" and leg.get("peak")
+                and ctx.positions.get(leg["c"])}
+
+    def on_stop_filled(self, ctx, contract, qty, price) -> None:
+        """Live: a trend leg sold by its SL at Zerodha: the same as its trailing stop here (out; neutral trading
+        resumes)."""
+        for k, leg in list(self.legs.items()):
+            if leg["c"] == contract and leg["kind"] == "trend" and not ctx.positions.get(contract):
+                self.legs.pop(k)
+                self.trend_on, self.want = False, True
+                ctx.log(f"Trend trailing stop: {contract.label} sold at {price:.2f} by its SL order at Zerodha")
+
     def status(self, ctx) -> dict | None:
         r = self.rsi()
         note = (f"Stopped for the day: {self.halted}" if self.halted else

@@ -20,10 +20,10 @@ import math
 from datetime import date
 
 from ..strategy import Param, Strategy, parse_time
-from ._common import RegimeFilter, close_shorts_first, cycle_pnl, filter_params, snap
+from ._common import WholeStopAtZerodha, RegimeFilter, close_shorts_first, cycle_pnl, filter_params, snap
 
 
-class IronFly(Strategy):
+class IronFly(WholeStopAtZerodha, Strategy):
     name = "iron_fly"
     title = "Iron fly / iron condor (straddle with wings)"
     description = ("Sells the ATM call and put (or OTM with a short offset = iron condor) and buys wings, so the "
@@ -124,6 +124,8 @@ class IronFly(Strategy):
             return self._enter(ctx, expiry)
 
         c = self.cycle
+        if self._zerodha_stop_due(ctx):              # a sold leg's SL filled at Zerodha (live)
+            return
         if not ctx.positions:
             return self._finish(ctx, "settled at expiry")
         pnl = cycle_pnl(ctx, c["start_realized"])

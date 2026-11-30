@@ -23,10 +23,10 @@ from __future__ import annotations
 from datetime import date
 
 from ..strategy import Param, Strategy, parse_time
-from ._common import RegimeFilter, close_shorts_first, cycle_pnl, filter_params, snap, trading_day_before
+from ._common import WholeStopAtZerodha, RegimeFilter, close_shorts_first, cycle_pnl, filter_params, snap, trading_day_before
 
 
-class DoubleCalendar(Strategy):
+class DoubleCalendar(WholeStopAtZerodha, Strategy):
     name = "double_calendar"
     title = "Double calendar (sell this week, buy next week)"
     description = ("Buys a call and a put on next week's expiry and sells the same strikes on this week's, "
@@ -117,6 +117,8 @@ class DoubleCalendar(Strategy):
             return self._enter(ctx, front, back)
 
         c = self.cycle
+        if self._zerodha_stop_due(ctx):              # a sold leg's SL filled at Zerodha (live)
+            return
         if not ctx.positions:
             return self._finish(ctx, "settled")
         pnl = cycle_pnl(ctx, c["start_realized"])

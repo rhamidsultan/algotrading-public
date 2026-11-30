@@ -723,7 +723,8 @@ class Session:
         except Exception:  # noqa: BLE001 - only shown: never stops the session
             own = {}
         risk = self.risk.status() if self.risk is not None else {}
-        zer = getattr(self.broker, "protect_level", {}) or {}
+        zer = dict(getattr(self.broker, "protect_level", {}) or {})
+        zer.update({k: v["trig"] for k, v in (getattr(self.broker, "long_stop", {}) or {}).items()})   # bought legs
         for c, p in self.broker.positions.items():
             lv = dict(own.get(c.label) or {})
             r = risk.get(c.label)
@@ -737,11 +738,18 @@ class Session:
         return out
 
     def _send_sls(self, ctx, levels: dict) -> None:
-        """Live (settings sl_orders): each sold leg's SL now goes to its stop order at Zerodha (LiveBroker.set_leg_sl:
-        modified when it moves, notified). A failure is logged: the engine's own SL still applies."""
+        """Live (settings sl_orders): each leg's SL now goes to its stop order at Zerodha (LiveBroker.set_leg_sl:
+        modified when it moves, notified): the SL of leg_levels / the risk rules, else the strategy's live-only
+        zerodha_sls (an estimate from a whole-position stop; a trailing stop on a bought leg). A failure is logged:
+        the engine's own SL still applies."""
+        try:
+            extra = self.strategy.zerodha_sls(ctx) or {}
+        except Exception as e:  # noqa: BLE001
+            extra = {}
+            self._log(f"SL orders for Zerodha not worked out: {type(e).__name__}: {e}")
         for c, p in list(self.broker.positions.items()):
-            sl = (levels.get(c.label) or {}).get("sl")
-            if p.qty >= 0 or not sl:
+            sl = (levels.get(c.label) or {}).get("sl") or extra.get(c.label)
+            if p.qty == 0 or not sl:
                 continue
             try:
                 self.broker.set_leg_sl(c, float(sl), ctx.now)
