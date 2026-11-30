@@ -10,8 +10,8 @@ and asks what went wrong in the 27 Oct - 27 Nov comparison with the 1-second bac
   closes? With closes only, a spike inside a minute is missed and a stop fires late (29 Oct, 9 Nov, 17 Nov).
 - Wrong strike: is the at-the-money strike listed (has enough prices that day)? If not, a strategy picks the
   nearest strike it can see, up to hundreds of points away (30 Oct, 6 Nov).
-- Day filters: is the previous trading day in the same data set? If not, the gap and VIX-spike checks are
-  skipped that day (11 Nov on 1-second data).
+- Day filters: is the exchange's previous trading day (bhavcopies, else weekdays without config holidays) in
+  the same data set? If not, the gap and VIX-spike checks are skipped that day (11 Nov on 1-second data).
 - Index: are the day's index bars complete?
 
 Grade per day (worst first): no options / ATM not listed / closes only / gaps / full. "full" = every strike
@@ -68,21 +68,35 @@ def _closes(store: OptionStore, c: Contract):
         store.candles_first = first
 
 
-def _prev_trading_day(day: date, holidays: set) -> date:
+def _prev_trading_day(day: date, holidays: set, exchange: set) -> date:
+    """The exchange's previous trading day: from its own F&O day list (bhavcopies) where stored, else weekdays
+    without config.yaml's holidays."""
     d = day - timedelta(days=1)
-    while d.weekday() >= 5 or d in holidays:
+    top = max(exchange) if exchange else None
+    while (d in exchange) is False if top and d <= top else (d.weekday() >= 5 or d in holidays):
         d -= timedelta(days=1)
+        if d < day - timedelta(days=15):
+            break
     return d
 
 
+def exchange_days() -> set:
+    try:
+        from .datacheck import trading_calendar
+    except ImportError:
+        from algolab.datacheck import trading_calendar
+    return trading_calendar(DATA)
+
+
 def check(cfg: dict, dataset: str = "NIFTY_minute", start=None, end=None, strikes: int = 5, core: int = 2,
-          store: OptionStore | None = None, spot: pd.DataFrame | None = None):
+          store: OptionStore | None = None, spot: pd.DataFrame | None = None, exchange: set | None = None):
     """(days, strike_rows): one dict per day of the data set and one per strike checked."""
     und = cfg["market"].get("underlying", "NIFTY")
     step = STEP.get(und, 50)
     spot = spot if spot is not None else load_dataset(dataset, start, end)
     store = store or OptionStore(und)
     holidays = {to_date(h) for h in (cfg["market"].get("holidays") or [])}
+    exchange = exchange_days() if exchange is None else exchange
     days_in_set = sorted({t.date() for t in spot.index})
     have = set(days_in_set)
     expiries = weekly_expiries(days_in_set[0], days_in_set[-1] + timedelta(days=45),
@@ -96,7 +110,7 @@ def check(cfg: dict, dataset: str = "NIFTY_minute", start=None, end=None, strike
         atm = int(round(ref / step) * step)
         listed_exp = store.expiries_on(day)
         exp = listed_exp[0] if listed_exp else next((e for e in sorted(stored | set(expiries)) if e >= day), None)
-        prev = _prev_trading_day(day, holidays)
+        prev = _prev_trading_day(day, holidays, exchange)
         d = {"day": day.isoformat(), "index_bars": len(bars), "prev_day_in_set": prev in have,
              "atm": atm, "expiry": exp.isoformat() if exp else "", "expiry_listed": bool(listed_exp)}
         full = closes_only = missing = 0

@@ -44,7 +44,7 @@ def test_days_are_graded_like_the_1_minute_engine_sees_them(tmp_path):
             p.parent.mkdir(parents=True, exist_ok=True)
             pd.DataFrame({"time": _minutes(closes) + pd.Timedelta(minutes=1), "last": 100.0, "bid": 99.5,
                           "ask": 100.5}).to_csv(p, index=False)
-    days, rows = mc.check(load_config(), spot=_spot([full, closes, wrong, "2026-11-02"]), store=store)
+    days, rows = mc.check(load_config(), spot=_spot([full, closes, wrong, "2026-11-02"]), store=store, exchange=set())
     g = {d["day"]: d for d in days}
     assert g[full]["grade"] == "full" and g[full]["core_full"] == 10
     assert g[closes]["grade"] == "closes only" and g[closes]["core_closes_only"] == 10
@@ -54,3 +54,12 @@ def test_days_are_graded_like_the_1_minute_engine_sees_them(tmp_path):
     assert len(rows) == 4 * 22
     text = mc.report(days, tmp_path / "report.md")
     assert "**closes only**: 1 days" in text and "| 2026-10-30 | ATM not listed |" in text
+
+
+def test_the_previous_day_comes_from_the_exchange_calendar():
+    """A holiday is not a missing day (31 Mar 2025, Id-ul-Fitr); after the stored bhavcopies, weekdays count
+    unless config.yaml lists the day as a holiday."""
+    ex = {date(2025, 3, 27), date(2025, 3, 28), date(2025, 4, 1)}
+    assert mc._prev_trading_day(date(2025, 4, 1), set(), ex) == date(2025, 3, 28)
+    assert mc._prev_trading_day(date(2026, 11, 11), set(), ex) == date(2026, 11, 10)
+    assert mc._prev_trading_day(date(2026, 11, 10), {date(2026, 11, 9)}, ex) == date(2026, 11, 6)
