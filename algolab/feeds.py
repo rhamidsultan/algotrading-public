@@ -136,7 +136,10 @@ class OptionStore:
         self.candles_first = False         # strict 1-minute data: a contract with candles is priced from them only
 
     def _roots(self):
-        return [r for r in (self.root, self.minute_root) if r is not None and r.exists()]
+        # where strikes, expiries and days with prices are listed from: the recorded prices, Zerodha's 1-minute
+        # candles and the ones built from the 1-second recordings (without the last, a 1-minute backtest after
+        # 22 Oct saw no ATM strike on days only the recordings had, and sold one 300 points away)
+        return [r for r in (self.root, self.minute_root, self.sec1_minute_root) if r is not None and r.exists()]
 
     def forget_expired(self, day: date) -> int:
         """Lets go of the prices and candles held in memory for contracts that expired before `day` (read from disk
