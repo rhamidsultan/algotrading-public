@@ -59,6 +59,12 @@ class Strategy:
         that keeps its own leg state (stops, re-entries, moving the other leg's stop) treats it as its own stop hitting.
         The default needs nothing (as when the session's risk rules close a leg)."""
 
+    def zerodha_sls(self, ctx) -> dict:
+        """Live only: {contract label: SL price} for legs whose stop is not a per-leg level in leg_levels but should
+        still sit at Zerodha as a SL order (an estimate from a whole-position stop, a trailing stop the strategy checks
+        itself). Never read by a backtest, so it cannot change backtest fills. Default: none."""
+        return {}
+
     def leg_levels(self, ctx) -> dict:
         """Each open leg's own exit levels, for the card, the log and the P&L chart: {contract label: {"sl": price,
         "target": price}} (either may be missing). The default: none (the session still shows its risk-rule stops

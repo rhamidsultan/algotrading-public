@@ -199,3 +199,57 @@ def trading_day_before(ctx, d: date) -> date:
     while not ctx.is_trading_day(n):
         n -= timedelta(days=1)
     return n
+
+
+def estimated_leg_sls(ctx, status: dict | None, memo: dict, move_pct: float = 5.0) -> dict:
+    """Live, for a strategy whose stop is on the whole position (a % of the credit or debit): for each sold leg, the
+    price at which the position would reach its stop if every other leg stayed where it is now:
+        leg price now + (P&L now - stop) / units of the leg
+    It is an estimate: when a sold leg rises its hedge usually rises too, so this can fire before the real stop.
+    It is only moved when it changes by move_pct % (at least Rs 1), so the order at Zerodha is not modified at every
+    tick (Zerodha allows few changes to one order). {} when the stop is off."""
+    if not status or status.get("stop") is None or status.get("pnl") is None:
+        memo.clear()
+        return {}
+    room = max(float(status["pnl"]) - float(status["stop"]), 0.0)
+    out = {}
+    for c, pos in ctx.positions.items():
+        if pos.qty >= 0:
+            continue
+        px = ctx.price(c)
+        if not px or px != px:
+            continue
+        est = round(px + room / abs(pos.qty), 2)
+        was = memo.get(c.label)
+        if was is not None and abs(est - was) < max(was * move_pct / 100, 1.0):
+            est = was
+        memo[c.label] = out[c.label] = est
+    for k in list(memo):
+        if k not in out:
+            memo.pop(k)
+    return out
+
+
+class WholeStopAtZerodha:
+    """For the strategies with a stop on the whole position (iron fly, event iron fly, put credit spread, double
+    calendar): live, each sold leg gets an estimated SL order at Zerodha (zerodha_sls, never used by backtests).
+    When one of those fills, the rest of the position is closed at the next bar, as the position's stop-loss."""
+
+    def zerodha_sls(self, ctx) -> dict:
+        if getattr(self, "cycle", None) is None or self.p.stop_pct <= 0:
+            return {}
+        return estimated_leg_sls(ctx, self.status(ctx), self.__dict__.setdefault("_sl_est", {}))
+
+    def on_stop_filled(self, ctx, contract, qty, price) -> None:
+        if getattr(self, "cycle", None) is not None:
+            self._zerodha_stop = f"Stop-loss (SL at Zerodha: {contract.label} at {price:.2f})"
+            ctx.log(f"{contract.label}: bought at {price:.2f} by its SL order at Zerodha; the rest is closed now")
+
+    def _zerodha_stop_due(self, ctx) -> bool:
+        reason = getattr(self, "_zerodha_stop", None)
+        if not reason or self.cycle is None:
+            return False
+        self._zerodha_stop = None
+        close_shorts_first(ctx, reason)
+        self._finish(ctx, reason)
+        return True

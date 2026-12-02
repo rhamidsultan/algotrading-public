@@ -108,16 +108,17 @@ def test_the_strangle_treats_its_sl_filling_at_zerodha_as_its_own_stop():
     assert len([m for m in logs if m.startswith("Leg stop CE")]) == 1
 
 
-def test_the_session_sends_each_sold_legs_sl():
+def test_the_session_sends_each_legs_sl():
     from algolab.paper import Session
     sent = []
     broker = type("B", (), {"positions": {Contract("NIFTY", date(2026, 10, 13), 24300, "CE"): type("P", (), {"qty": -65})(),
                                           Contract("NIFTY", date(2026, 10, 13), 24300, "PE"): type("P", (), {"qty": 65})()},
                             "set_leg_sl": lambda self, c, lv, now: sent.append((c.label, lv))})()
-    fake = type("S", (), {"broker": broker, "_log": lambda self, m: None})()
+    strat = type("St", (), {"zerodha_sls": lambda self, ctx: {}})()
+    fake = type("S", (), {"broker": broker, "strategy": strat, "_log": lambda self, m: None})()
     levels = {c.label: {"sl": 34.0} for c in broker.positions}
     Session._send_sls(fake, type("X", (), {"now": datetime(2026, 10, 7, 10, 0)})(), levels)
-    assert sent == [(next(iter(broker.positions)).label, 34.0)]                            # sold legs only
+    assert sorted(sent) == sorted((c.label, 34.0) for c in broker.positions)               # sold and bought legs
 
 
 def test_a_live_strangle_session_end_to_end(tmp_path, monkeypatch):
