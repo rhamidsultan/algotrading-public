@@ -92,3 +92,20 @@ def test_archive_several_and_restore(tmp_path, monkeypatch):
     assert not (mod.SESS / "a-1" / "archived").exists()
     page = c.get("/live/overview").get_data(as_text=True)
     assert 'id="archBar"' in page and 'id="archived"' in page and "Move ${n" in page
+
+
+def test_a_running_paper_session_can_be_stopped_and_archived(tmp_path, monkeypatch):
+    """2 Dec 2026: running paper sessions could not be picked for the archive. With stop: true (the page asks first)
+    a running paper session is stopped, then archived; a running LIVE session never is."""
+    mod, c = _app(tmp_path, monkeypatch)
+    _sess(mod, "p-1", True, mode="paper")                                  # running paper
+    _sess(mod, "l-1", True)                                                 # running LIVE
+    j = c.post("/api/paper/archive", json={"ids": ["p-1"], "archive": True}).get_json()
+    assert j["done"] == [] and j["refused"][0]["why"] == "running: stop it first"      # not without stop: true
+    j = c.post("/api/paper/archive", json={"ids": ["p-1", "l-1"], "archive": True, "stop": True}).get_json()
+    assert j["done"] == ["p-1"] and j["refused"] == [{"id": "l-1", "why": "running: stop it first"}]
+    d = mod.SESS / "p-1"
+    assert (d / "archived").exists() and not (d / "desired.json").exists() and (d / "STOP").exists()
+    assert (mod.SESS / "l-1" / "desired.json").exists() and not (mod.SESS / "l-1" / "archived").exists()
+    page = c.get("/paper/overview").get_data(as_text=True)
+    assert "will be stopped, then archived" in page and "stop: running.length > 0" in page
