@@ -1003,6 +1003,18 @@ def api_start():
             return jsonify(error="A session keeps its mode: start a new session for another mode."), 400
         if not label and before.get("label"):
             want["label"] = before["label"]
+        running = x["desired"].exists() or _age(x["beat"]) < 15
+        if body.get("edit") is True and not running:
+            # Edit on a stopped session: its settings are saved for its next Resume; it is not started
+            st = _json(x["state"])
+            if not st:
+                return jsonify(error="This session has not run yet: start it with these settings instead."), 400
+            st.update(params={**(st.get("params") or {}), **want["params"]}, feed=want["feed"],
+                      label=want.get("label", ""), risk=want.get("risk") or {}, preset=want.get("preset"))
+            if mode == "live":
+                st["live"] = {**(st.get("live") or {}), **want["live"]}
+            _write(x["state"], st)
+            return jsonify(ok=True, id=sid, saved=True)
     else:
         sid = _new_id(strat["name"])
     if mode == "live":
@@ -1016,7 +1028,8 @@ def api_start():
     (d / "STOP").unlink(missing_ok=True)
     (d / "status.txt").unlink(missing_ok=True)
     (d / "archived").unlink(missing_ok=True)       # started again: back on the page
-    if (d / "state.json").exists():                 # Resume (not a first start): the engine starts a fresh cycle if
+    if (d / "state.json").exists() and body.get("edit") is not True:   # Resume (not a first start, not an Edit of a
+        #                                             running session): the engine starts a fresh cycle if
         want["resumed"] = time.strftime("%Y-%m-%d %H:%M:%S")   # nothing is open (strategy.fresh_cycle)
     _write(d / "desired.json", want)
     try:
@@ -1121,6 +1134,25 @@ def api_sync():
     (d / "status.txt").unlink(missing_ok=True)
     _write(d / "desired.json", want)
     return jsonify(ok=True, started=True)
+
+
+@panel.route("/api/paper/rename", methods=["POST"])
+def api_rename():
+    """A session's name (its label), at once and without a restart: written where the page and the engine read it
+    (desired.json if it is running, state.json for what it shows). An empty name goes back to its id."""
+    x = _target()
+    if not x:
+        return jsonify(error="No such session."), 404
+    label = re.sub(r"\s+", " ", str((request.get_json(silent=True) or {}).get("label") or "")).strip()[:40]
+    for f in (x["desired"], x["state"]):
+        d = _json(f)
+        if d:
+            if label:
+                d["label"] = label
+            else:
+                d.pop("label", None) if f == x["desired"] else d.update(label="")
+            _write(f, d)
+    return jsonify(ok=True, label=label)
 
 
 @panel.route("/api/paper/stop", methods=["POST"])
@@ -5874,6 +5906,26 @@ function copyToForm(x) {
   $("label").focus();
 }
 
+// ---- Edit: a session's own settings changed in place (strategy and mode kept) ----------------------------------
+let EDIT = null;
+function editInit(x) {
+  EDIT = x;
+  const s = x.session || {}, d = x.desired || {}, lim = d.live || s.live || {}, run = isOn(x);
+  if ($("picker")) $("picker").classList.add("hide");
+  $("controls").querySelector("h2").textContent = `Edit “${x.label || x.id}”`;
+  $("label").value = x.label || ""; $("label").placeholder = x.id;
+  if (lim.max_lots) $("l_max_lots").value = lim.max_lots;
+  if (lim.daily_loss_limit) $("l_daily_loss_limit").value = lim.daily_loss_limit;
+  if (lim.max_orders_per_day) $("l_max_orders_per_day").value = lim.max_orders_per_day;
+  const live = (d.mode || s.mode) === "live";
+  $("startBtn").textContent = run ? (live ? "Save and apply to the LIVE session" : "Save and apply now") : "Save changes";
+  $("startBtn").classList.toggle("stop", live);
+  const note = $("controls").querySelector(".note");
+  if (note) note.textContent = run
+    ? "The session restarts with these settings within a few seconds. Its open positions, P&L and history carry on; today's no-trade or stop decisions stand."
+    : "Saved to this session for its next Resume. It is not started now.";
+}
+
 // ---- Deploy: a paper session's settings to LIVE, with what could make it behave unlike the paper run ----------
 let DEP = null;     // {src: the session deployed, allow: place orders above max lots with a warning}
 function deployInit(x) {
@@ -5954,15 +6006,20 @@ async function start() {
   $("formErr").textContent = "";
   try {
     busy = true; $("startBtn").disabled = true;
-    const mode = modeOf(), body = {strategy: st.name, feed: feedOf(), params, mode, label: $("label").value, preset: presetFor(st.name)};
+    const mode = EDIT ? ((EDIT.desired || {}).mode || (EDIT.session || {}).mode || "paper") : modeOf();
+    const body = {strategy: st.name, feed: feedOf(), params, mode, label: $("label").value, preset: presetFor(st.name)};
+    if (EDIT) Object.assign(body, {id: EDIT.id, edit: true});
     if (mode !== "paper") {
+      const was = EDIT ? ((EDIT.desired || {}).live || (EDIT.session || {}).live || {}) : {};
       body.live = {max_lots: $("l_max_lots").value, daily_loss_limit: $("l_daily_loss_limit").value,
                    max_orders_per_day: $("l_max_orders_per_day").value,    // order type, chase and protective stop: Orders & stops
-                   allow_over_max_lots: !!(DEP && DEP.allow && deployLargest().n > Number($("l_max_lots").value))};
+                   allow_over_max_lots: EDIT ? !!was.allow_over_max_lots : !!(DEP && DEP.allow && deployLargest().n > Number($("l_max_lots").value)),
+                   ...(EDIT && was.sl_orders === false ? {sl_orders: false} : {})};
       if (DEP && !body.label) body.label = ((DEP.src.label || DEP.src.id) + " · " + mode).slice(0, 40);
       body.confirm = $("l_confirm").value;
     }
     const j = await post("/api/paper/start", body);
+    if (EDIT) sessionStorage.setItem("algolab.flash", j.saved ? "Settings saved for its next Resume." : "Settings saved: the session restarts with them.");
     location.href = "/" + KIND + "#" + encodeURIComponent(j.id);
     return;
   } catch (e) { $("formErr").textContent = e.message; } finally { busy = false; if ($("startBtn")) $("startBtn").disabled = false; }
@@ -5974,12 +6031,26 @@ function flash(text) {          // a short note at the bottom of the screen (pol
   t.textContent = text; t.classList.add("on");
   clearTimeout(flash.t); flash.t = setTimeout(() => t.classList.remove("on"), 4000);
 }
+try {                            // a note left by the page before (Edit saved), shown once here
+  const m = sessionStorage.getItem("algolab.flash");
+  if (m) { sessionStorage.removeItem("algolab.flash"); setTimeout(() => flash(m), 300); }
+} catch (e) { /* storage off: no note */ }
 
 async function act(kind, id, btn) {
   if (kind === "kill" && !(Date.now() - (armed[id + "k"] || 0) < 5000)) { armed[id + "k"] = Date.now(); btn.textContent = (btn.title || "").startsWith("Stop (no") ? "Tap again to stop" : "Tap again: close all positions and stop"; return; }
   if (kind === "reset" && !(Date.now() - (armed[id] || 0) < 5000)) { armed[id] = Date.now(); btn.textContent = "Tap again to clear its account"; return; }
   if (kind === "delete" && !(Date.now() - (armed[id + "d"] || 0) < 5000)) { armed[id + "d"] = Date.now(); btn.textContent = "Tap again to delete this session"; return; }
   if (kind === "copy") { location.href = `/${KIND}/new?copy=${encodeURIComponent(id)}`; return; }
+  if (kind === "edit") { location.href = `/${KIND}/new?edit=${encodeURIComponent(id)}`; return; }
+  if (kind === "rename") {
+    const x = (last.sessions || []).find(s => s.id === id) || {};
+    const name = prompt("Name for this session (empty: back to " + id + ")", x.label || "");
+    if (name === null) return;
+    try { const j = await post("/api/paper/rename", {id, label: name}); flash(j.label ? `Renamed to “${j.label}”.` : "Name cleared."); }
+    catch (e) { alert(e.message); }
+    load(true);
+    return;
+  }
   if (kind === "deploy") { location.href = `/live/new?copy=${encodeURIComponent(id)}&deploy=1`; return; }
   delete armed[id]; delete armed[id + "d"];
   btn.disabled = true;
@@ -6032,7 +6103,9 @@ function sessionCard(x) {
     ? lb("sync", "sync", "Sync with Zerodha: book legs you squared off in Kite", "", "Sync") : "";
   const recheckBtn = x.skipped_today && isOn(x) && !x.killing
     ? lb("recheck", "reset", "Re-check today: forget today's no-trade decision and run the entry filters again", "", "Re-check today") : "";
-  const copyBtn = recheckBtn + syncBtn + ibtn("copy", "copy", "Copy to a new session")
+  const editBtns = `<button type="button" class="ibtn lbl" data-act="rename" title="Rename this session">${icon("edit", "Rename")}<span>Rename</span></button>`
+    + `<button type="button" class="ibtn lbl" data-act="edit" title="Change this session's settings${isOn(x) ? " (it restarts with them, keeping its positions)" : " (kept for its next Resume)"}">${icon("stack", "Edit settings")}<span>Edit</span></button>`;
+  const copyBtn = recheckBtn + syncBtn + editBtns + ibtn("copy", "copy", "Copy to a new session")
     + (mode === "paper" ? `<button type="button" class="ibtn pri dep" data-act="deploy" title="Deploy to LIVE with the same settings">${icon("deploy", "Deploy")}<span>Deploy</span></button>` : "");
   const badge = LIVEPAGE || mode !== "paper" ? `<span class="badge ${mode}">${mode.toUpperCase()}</span>` : "";
   const lim = (d.live || (s && s.live)) || null;
@@ -6612,10 +6685,11 @@ function render() {
   if (NEWVIEW) {
     if (!busy) renderForm();
     renderPicker();
-    if (!copied && QS.get("copy")) {
+    if (!copied && (QS.get("copy") || QS.get("edit"))) {
       copied = true;
-      const x = ss.find(s => s.id === QS.get("copy"));
+      const x = ss.find(s => s.id === (QS.get("edit") || QS.get("copy")));
       if (x) copyToForm(x);
+      if (x && QS.get("edit")) editInit(x);
       if (x && QS.get("deploy") && LIVEPAGE) deployInit(x);
     }
     return;

@@ -95,7 +95,8 @@ USE = {    # other methods (POST, DELETE): exact paths, regexes
                    re.compile(r"/api/compare-period/[0-9a-z-]+/delete"))),
 }
 PAPER_ACTIONS = {"/api/paper/start", "/api/paper/stop", "/api/paper/kill", "/api/paper/reset", "/api/paper/delete",
-                 "/api/paper/sync", "/api/paper/exit_price", "/api/paper/recheck", "/api/paper/archive"}
+                 "/api/paper/sync", "/api/paper/exit_price", "/api/paper/recheck", "/api/paper/archive",
+                 "/api/paper/rename"}
 # sync, exit price: LIVE sessions only, so the owner; recheck, archive: like the session's mode
 PW_PATHS = {"/account/password", "/api/account/password", "/api/account", "/signout"}
 HIDE_JSON = {"/api/data", "/api/live", "/api/history", "/api/stock", "/api/gold", "/api/us"}
