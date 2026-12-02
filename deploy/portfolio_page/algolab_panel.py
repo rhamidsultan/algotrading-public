@@ -1060,11 +1060,13 @@ def api_recheck():
 
 @panel.route("/api/paper/archive", methods=["POST"])
 def api_archive():
-    """Move stopped sessions to the archive (hidden from the lists, kept with their history), or back. A running
-    session, or a LIVE one still holding legs, is not archived."""
+    """Move sessions to the archive (hidden from the lists, kept with their history), or back. A running paper (or
+    shadow) session is stopped first when the request says so (stop: true; the page asks); a running LIVE session, or
+    a LIVE one still holding legs, is not archived."""
     body = request.get_json(silent=True) or {}
     ids = [str(i) for i in body.get("ids") or []][:200]
     back = body.get("archive") is False
+    stop = body.get("stop") is True
     done, refused = [], []
     for sid in ids:
         x = _slot(sid)
@@ -1076,11 +1078,15 @@ def api_archive():
             (d / "archived").unlink(missing_ok=True)
             done.append(sid)
             continue
-        if x["desired"].exists() or _age(x["beat"]) < 15:
+        running = x["desired"].exists() or _age(x["beat"]) < 15
+        if running and (_mode(x) == "live" or not stop):
             refused.append({"id": sid, "why": "running: stop it first"})
         elif _mode(x) == "live" and st.get("positions"):
             refused.append({"id": sid, "why": "still holds legs at Zerodha"})
         else:
+            if running:                                  # paper: stopped (as Stop does), then archived
+                x["desired"].unlink(missing_ok=True)
+                x["stop"].write_text("stop")
             _write(d / "archived", {"by": current_user() or owner_name(), "at": time.strftime("%Y-%m-%d %H:%M")})
             done.append(sid)
     return jsonify(ok=True, done=done, refused=refused)
@@ -6448,17 +6454,23 @@ let picking = false;
 const picked = new Set();
 function renderArchive() {
   const all = last.sessions || [], arch = all.filter(x => x.archived), bar = $("archBar"), box = $("archived");
-  const can = x => !(x.desired || x.running) && !(((x.session || {}).mode || (x.desired || {}).mode) === "live" && ((x.session || {}).positions || []).length);
+  const live = x => ((x.session || {}).mode || (x.desired || {}).mode) === "live";
+  const runs = x => !!(x && (x.desired || x.running));
+  // a running paper session can be picked: it is stopped, then archived (asked first); a LIVE one cannot
+  const can = x => !!x && !(live(x) && (runs(x) || ((x.session || {}).positions || []).length));
   bar.classList.toggle("hide", !all.length);
   const n = [...picked].filter(id => all.some(x => x.id === id && !x.archived)).length;
   bar.innerHTML = picking
-    ? `<button type="button" class="ibtn" id="archCancel">Done</button><button type="button" class="ibtn pri" id="archGo" ${n ? "" : "disabled"}>Move ${n || ""} to archive</button><span class="muted">Stopped sessions only (a LIVE one with open legs stays).</span>`
+    ? `<button type="button" class="ibtn" id="archCancel">Done</button><button type="button" class="ibtn pri" id="archGo" ${n ? "" : "disabled"}>Move ${n || ""} to archive</button><span class="muted">Running paper sessions are stopped first. A running LIVE session, or one with open legs, stays.</span>`
     : `<button type="button" class="ibtn" id="archPick" title="Choose sessions to move to the archive">Select</button>`;
   const pick = $("archPick"); if (pick) pick.onclick = () => { picking = true; picked.clear(); renderSummary(); renderArchive(); };
   const cancel = $("archCancel"); if (cancel) cancel.onclick = () => { picking = false; picked.clear(); renderSummary(); renderArchive(); };
   const go = $("archGo"); if (go) go.onclick = async () => {
+    const byId = Object.fromEntries(all.map(x => [x.id, x]));
+    const running = [...picked].filter(id => runs(byId[id]));
+    if (running.length && !confirm(`${running.length} running paper session${running.length > 1 ? "s" : ""} will be stopped, then archived. Their history is kept and Restore brings them back. Continue?`)) return;
     try {
-      const j = await post("/api/paper/archive", {ids: [...picked], archive: true});
+      const j = await post("/api/paper/archive", {ids: [...picked], archive: true, stop: running.length > 0});
       flash(`${j.done.length} moved to the archive` + (j.refused.length ? `; ${j.refused.length} not (${j.refused.map(r => r.id + ": " + r.why).join("; ")})` : "."));
     } catch (e) { alert(e.message); }
     picking = false; picked.clear(); load(true);
@@ -6479,7 +6491,7 @@ function renderSummary() {
   const it = items();
   if (picking) {
     const can = renderArchive(), byId = Object.fromEntries((last.sessions || []).map(x => [x.id, x]));
-    $("summary").innerHTML = it.map(i => { const ok = can(byId[i.id]); return `<label class="srow pick${ok ? "" : " off"}" title="${ok ? "" : "Running, or a LIVE session with open legs: not archived"}">
+    $("summary").innerHTML = it.map(i => { const ok = can(byId[i.id]); return `<label class="srow pick${ok ? "" : " off"}" title="${ok ? "" : "A running LIVE session, or one with open legs: not archived"}">
         <span class="sname"><input type="checkbox" data-pick="${esc(i.id)}" ${picked.has(i.id) ? "checked" : ""} ${ok ? "" : "disabled"}><span class="tx">${esc(i.chip)} <small class="muted">${esc(i.stateText)}</small></span></span>
         <span class="n"></span><span class="n"></span><span class="n t ${sign(i.total || 0)}">${i.total == null ? "–" : amt(Math.abs(i.total))}</span></label>`; }).join("");
     $("summary").querySelectorAll("[data-pick]").forEach(c => c.onchange = () => { c.checked ? picked.add(c.dataset.pick) : picked.delete(c.dataset.pick); renderArchive(); });
