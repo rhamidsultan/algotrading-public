@@ -17,10 +17,10 @@ from __future__ import annotations
 from datetime import date
 
 from ..strategy import Param, Strategy, parse_time
-from ._common import RegimeFilter, close_shorts_first, cycle_pnl, filter_params, snap
+from ._common import WholeStopAtZerodha, RegimeFilter, close_shorts_first, cycle_pnl, filter_params, snap
 
 
-class PutCreditSpread(Strategy):
+class PutCreditSpread(WholeStopAtZerodha, Strategy):
     name = "put_credit_spread"
     title = "Put-skew credit spread (bull put spread, trend filter)"
     description = ("Sells an out-of-the-money put and buys one further down on the weekly expiry when NIFTY is "
@@ -108,6 +108,8 @@ class PutCreditSpread(Strategy):
             return self._enter(ctx, expiry)
 
         c = self.cycle
+        if self._zerodha_stop_due(ctx):              # a sold leg's SL filled at Zerodha (live)
+            return
         if not ctx.positions:
             return self._finish(ctx, "settled at expiry")
         pnl = cycle_pnl(ctx, c["start_realized"])
