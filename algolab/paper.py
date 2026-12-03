@@ -867,6 +867,8 @@ class Group:
             self.members.pop(sid).close()
         for sid, w in want.items():
             m = self.members.get(sid)
+            if m is not None and m.want.get("label") != w.get("label"):     # renamed: no restart needed
+                m.want["label"] = w.get("label", "")
             if m is not None and any(m.want.get(k) != w.get(k) for k in ("params", "feed", "mode", "live", "risk", "sync_only")):
                 self.members.pop(sid).close()
                 m = None
