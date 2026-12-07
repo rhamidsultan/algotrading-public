@@ -4685,7 +4685,7 @@ def api_backtest_runner():
 
 # ---- Backtests › Compare with paper: sessions against 1-minute and 1-second backtests, day by day ------------------
 CMP_DIR = ENGINE / "runtime" / "compare"
-SEC1_KEEP_MAX = 30
+SEC1_KEEP_MAX = 100_000             # no real limit (Hamid, 7 Dec 2026): the server's free disk is the check
 
 
 def _market_hours_now():
@@ -4807,7 +4807,7 @@ def api_compare_keep():
     except (TypeError, ValueError):
         return jsonify(error="Enter a whole number of trading days."), 400
     if not 1 <= n <= SEC1_KEEP_MAX:
-        return jsonify(error=f"Keep between 1 and {SEC1_KEEP_MAX} trading days."), 400
+        return jsonify(error="Keep at least 1 trading day."), 400
     days = _sec1_days()
     per_day = (sum(d["mb"] for d in days) / len(days)) if days else 0
     try:
@@ -7855,7 +7855,7 @@ table.days tr[data-act]{cursor:pointer}table.days tr.on td{box-shadow:inset 0 -2
   <details class="card" id="keepCard" hidden>
     <summary>1-second bars kept</summary>
     <div class="muted" style="margin-top:8px" id="keepInfo"></div>
-    <div class="two" style="align-items:end"><div><label for="keep">Trading days to keep</label><input type="number" id="keep" min="1" max="30" step="1"></div>
+    <div class="two" style="align-items:end"><div><label for="keep">Trading days to keep</label><input type="number" id="keep" min="1" step="1"></div>
       <div><button class="btn" id="keepSave" type="button" style="margin-top:0">Save</button></div></div>
     <div class="muted">Older days are deleted after the 15:45 recording run. Lowering this deletes the extra days at the next run.</div>
     <div class="err" id="keepErr"></div>

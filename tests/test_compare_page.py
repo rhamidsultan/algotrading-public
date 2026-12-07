@@ -65,7 +65,8 @@ def test_report_and_csv(app):
 def test_days_kept_setting(app, monkeypatch):
     c, mod, rt = app
     assert c.post("/api/compare-period/keep", json={"keep_trading_days": 0}).status_code == 400
-    assert c.post("/api/compare-period/keep", json={"keep_trading_days": 31}).status_code == 400
+    r = c.post("/api/compare-period/keep", json={"keep_trading_days": 250})      # no upper limit (7 Dec 2026)
+    assert r.status_code == 200 and json.loads((rt / "sec1_settings.json").read_text()) == {"keep_trading_days": 250}
     r = c.post("/api/compare-period/keep", json={"keep_trading_days": 8})
     assert r.status_code == 200 and json.loads((rt / "sec1_settings.json").read_text()) == {"keep_trading_days": 8}
     assert c.get("/api/compare-period").get_json()["sec1"]["keep"] == 8
