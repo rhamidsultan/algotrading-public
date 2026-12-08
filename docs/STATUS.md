@@ -15,6 +15,10 @@ Newest information first within each section.
   The list has an "Archived (n)" filter.
 - Kept in `runtime/strategy_prefs.json` (`default`, `archived`, `params`); Orders & stops defaults stay in
   `risk_defaults.json`. The dashboard reads both (`algolab_panel._catalog`: `is_default`, `archived`).
+- Default strategy, default settings and archive: owner only (they change every login's pages); Delete as Strategy
+  Developer (Algo Lab "use"). A saved default reaches backtests and sweeps (the runner now drops only the code's own
+  default); "changed" chips, Deploy counts, Results and shares still measure from the code's defaults. Edit / Copy /
+  Deploy of a session whose strategy is archived still work. A broken `strategy_prefs.json` is ignored.
 - **Payoff charts** are no longer on Paper › Overview and Live › Overview; each session's own card (Sessions) keeps
   its payoff chart.
 

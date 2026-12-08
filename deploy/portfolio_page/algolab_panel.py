@@ -492,12 +492,18 @@ def _catalog():
     page) and archived ones (left out of the strategy pickers; sessions already started with one still resume)."""
     cat = _json(RT / "strategies.json", []) or []
     saved = _json(RISK_DEFAULTS, {}) or {}
-    pr = _json(STRATEGY_PREFS, {}) or {}
-    own_all, archived, default = pr.get("params") or {}, set(pr.get("archived") or []), pr.get("default")
+    pr = _json(STRATEGY_PREFS, {})
+    pr = pr if isinstance(pr, dict) else {}                      # a hand-edited or broken file: ignored, never a 500
+    own_all = pr.get("params") if isinstance(pr.get("params"), dict) else {}
+    archived = {str(x) for x in pr.get("archived")} if isinstance(pr.get("archived"), list) else set()
+    default = pr.get("default") if isinstance(pr.get("default"), str) else None
+    saved = saved if isinstance(saved, dict) else {}
     for c in cat:
-        mine, own = saved.get(c.get("name")) or {}, own_all.get(c.get("name")) or {}
+        mine, own = saved.get(c.get("name")), own_all.get(c.get("name"))
+        mine, own = (mine if isinstance(mine, dict) else {}), (own if isinstance(own, dict) else {})
         for p in c.get("params", []):
             k = str(p.get("key", ""))
+            p["code_default"] = p.get("default")                 # the code's own value: what "changed" is measured from
             if k.startswith("risk.") and k[5:] in mine:
                 p["default"] = mine[k[5:]]
             elif not k.startswith("risk.") and k in own:
@@ -4604,7 +4610,9 @@ def api_backtest_runner():
                 return jsonify(error=f"Unknown setting '{k}'."), 400
             if keys[k].get("choices") and v not in keys[k]["choices"]:
                 return jsonify(error=f"'{keys[k]['label']}' must be one of {', '.join(map(str, keys[k]['choices']))}."), 400
-            if v != keys[k].get("default") or k.startswith("risk."):    # Orders & stops: always sent (saved defaults)
+            # sent unless it is the code's own default (the engine falls back to that); a default saved in Algo Studio
+            # differs from the code's, so it is kept. Orders & stops: always sent.
+            if v != keys[k].get("code_default", keys[k].get("default")) or k.startswith("risk."):
                 params[k] = v
         grid = {}
         split, n_folds, opt = None, 0, {}
@@ -5772,14 +5780,21 @@ async function post(url, body) {
 }
 const stratOf = name => (last.catalog || []).find(c => c.name === name);
 // strategy pickers leave out archived strategies (Algo Studio › Strategies), unless the page was opened for one (?strategy=)
-const pickable = cat => cat.filter(c => !c.archived || c.name === new URLSearchParams(location.search).get("strategy"));
+// or the strategy of the session being edited, copied or deployed (?edit= / ?copy=)
+function pickable(cat) {
+  const q = new URLSearchParams(location.search), sid = q.get("edit") || q.get("copy");
+  const x = sid && (last.sessions || []).find(s => s.id === sid);
+  const keep = new Set([q.get("strategy"), x && x.strategy].filter(Boolean));
+  return cat.filter(c => !c.archived || keep.has(c.name));
+}
 const isOn = x => x.running || !!x.desired;
 
 // ---- start form -------------------------------------------------------------
 function renderForm() {
   const c = $("controls"), cat = pickable(last.catalog || []);
   const head = "Settings";
-  if (!cat.length) { c.innerHTML = `<h2>${head}</h2><div class="empty">The Algo Lab engine has not started yet.</div>`; return; }
+  if (!cat.length) { c.innerHTML = `<h2>${head}</h2><div class="empty">${(last.catalog || []).length
+      ? 'Every strategy is archived. Restore one in <a href="/studio/">Algo Studio › Strategies</a>.' : "The Algo Lab engine has not started yet."}</div>`; return; }
   const key = cat.map(x => x.name).join(",");
   if (key === formFor && $("strat")) return;   // keep what the user is typing
   formFor = key;
@@ -5946,7 +5961,7 @@ function deployInit(x) {
   const name = x.label || x.id;
   $("label").value = ""; $("label").placeholder = name + " · " + want;
   const params = d.params || s.params || {}, risk = d.risk || s.risk || {};
-  const changed = (st.params || []).filter(p => !p.key.startsWith("risk.") && params[p.key] !== undefined && params[p.key] != p.default).length;
+  const changed = (st.params || []).filter(p => !p.key.startsWith("risk.") && params[p.key] !== undefined && params[p.key] != (p.code_default ?? p.default)).length;
   const box = document.createElement("div");
   box.id = "deployBox"; box.className = "depbox";
   box.innerHTML = `<h2>Deploy “${esc(name)}”</h2>
@@ -6088,7 +6103,7 @@ function sessionCard(x) {
   const d = x.desired || {}, params = d.params || (s && s.params) || {}, feed = d.feed || (s && s.feed);
   const state = x.running ? ["live", ""] : x.desired ? ["wait", (x.desired.sync_only ? "Syncing with Zerodha" : "Waiting to start") + (x.waiting ? ": " + x.waiting : "")] : ["", "Stopped"];
   // settings changed from the strategy's defaults, as small chips
-  const shown = st.params.filter(p => params[p.key] !== undefined && params[p.key] != p.default)
+  const shown = st.params.filter(p => params[p.key] !== undefined && params[p.key] != (p.code_default ?? p.default))
     .map(p => `<span class="chip2" title="${esc(p.label)}">${esc(p.label.split(/[,(]/)[0].replace(/ \(.*$/, "").slice(0, 22))} <b>${esc(params[p.key])}</b></span>`).join("");
   const mode = (d.mode || (s && s.mode) || "paper");
   const now = Date.now(), armedK = now - (armed[x.id + "k"] || 0) < 5000, armedR = now - (armed[x.id] || 0) < 5000, armedD = now - (armed[x.id + "d"] || 0) < 5000;
@@ -6641,7 +6656,7 @@ function renderPicker() {
   $("picker").innerHTML = `<h2>1 · Choose a strategy</h2><div class="mt" style="margin:-6px 0 10px">${mg.time
       ? `Margins: Zerodha's basket margin for each strategy's entry legs (default settings, 1 lot), checked ${esc(mtime(mg.time))}`
       : "Margins appear once the engine has checked them with Zerodha"}${mg.error ? ` · <span class="down">last check failed: ${esc(mg.error)}</span>` : ""}
-      · <button class="link" type="button" id="mRefresh">${mg.requested ? "update asked" : "update now"}</button></div><div class="picks">${(LIVEPAGE ? [...cat].sort((a, b) => (b.live_ready ? 1 : 0) - (a.live_ready ? 1 : 0)) : cat).map(c => {
+      · <button class="link" type="button" id="mRefresh">${mg.requested ? "update asked" : "update now"}</button></div><div class="picks">${(LIVEPAGE ? [...cat].sort((a, b) => (b.live_ready ? 1 : 0) - (a.live_ready ? 1 : 0) || (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0)) : cat).map(c => {
     const n = ss.filter(x => x.strategy === c.name && isOn(x)).length;
     const tags = (TAGS[c.name] || []).concat(LIVEPAGE ? [c.live_ready ? ["Live ready", "good"] : ["Paper only", ""]] : []);
     return `<button type="button" class="scard" data-s="${esc(c.name)}"><b>${c.is_default ? '<span title="Default strategy">★</span> ' : ""}${esc(c.title)}</b>
@@ -7027,6 +7042,7 @@ function fill() {
   D.strategies = D.strategies.filter(s => !s.archived || s.name === wantS);          // archived strategies: not offered
   $("strategy").innerHTML = D.strategies.map(s => `<option value="${esc(s.name)}">${s.is_default ? "★ " : ""}${esc(s.title || s.name)}</option>`).join("");
   const dfltS = D.strategies.find(s => s.is_default); if (dfltS) $("strategy").value = dfltS.name;   // the default strategy first
+  if (!D.strategies.length) { $("run").disabled = true; $("err").textContent = "Every strategy is archived: restore one in Algo Studio › Strategies."; }
   $("dataset").innerHTML = D.datasets.map(d => `<option value="${esc(d.name)}">${d.sec1 ? `NIFTY 1-second · ${d.days.length} day${d.days.length === 1 ? "" : "s"}, ${dd(d.from)} – ${dd(d.to)}`
     : `${esc(d.name.replace("_minute", ""))} 1-minute${d.from ? ` · ${dd(d.from)} – ${dd(d.to)}` : ""}`}</option>`).join("");
   const want = new URLSearchParams(location.search).get("strategy");
@@ -7395,6 +7411,7 @@ function fill() {
   D.strategies = D.strategies.filter(s => !s.archived || s.name === wantS);          // archived strategies: not offered
   $("strategy").innerHTML = D.strategies.map(s => `<option value="${esc(s.name)}">${s.is_default ? "★ " : ""}${esc(s.title || s.name)}</option>`).join("");
   const dfltS = D.strategies.find(s => s.is_default); if (dfltS) $("strategy").value = dfltS.name;   // the default strategy first
+  if (!D.strategies.length) { $("run").disabled = true; $("err").textContent = "Every strategy is archived: restore one in Algo Studio › Strategies."; }
   $("dataset").innerHTML = D.datasets.map(d => `<option value="${esc(d.name)}">${d.sec1 ? `NIFTY 1-second · ${d.days.length} day${d.days.length === 1 ? "" : "s"}, ${dd(d.from)} – ${dd(d.to)}`
     : `${esc(d.name.replace("_minute", ""))} 1-minute${d.from ? ` · ${dd(d.from)} – ${dd(d.to)}` : ""}`}</option>`).join("");
   const td = D.datasets.find(d => d.sec1) || D.datasets.find(d => d.name === "NIFTY_minute"); if (td) $("dataset").value = td.name;   // 1-second first
@@ -7447,6 +7464,7 @@ document.addEventListener("click", async e => {
   } catch (err) { msg.textContent = err.message; }
 });
 function strat() {
+  if (!cur()) { $("err").textContent = "Every strategy is archived: restore one in Algo Studio › Strategies."; return; }
   const [ownPs, riskPs] = riskSplit(cur().params);
   const row = p => {
     const k = p.key;

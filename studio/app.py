@@ -121,18 +121,27 @@ def create_app(auth=None) -> Flask:
                        gates=analysis.gates(entry, summ["stage"], rr, [x for x in mine if not x.get("sim")], analysis.comparisons()))
 
     # ---- Strategies page: default strategy, archive, delete, default settings (8 Dec 2026) ------------------
+    def _owner():
+        """Default strategy, archive and default settings change what every login's pages pick and start with (the
+        Orders & stops defaults are owner-only on the dashboard too): the owner only."""
+        return None if request.me.get("owner") else (jsonify(error="Only the owner can change this."), 403)
+
     def _busy(name: str) -> bool:
         return any(x["strategy"] == name and (x["running"] or x["wanted"]) for x in data.sessions())
 
     @app.route("/studio/api/strategies/<name>/default", methods=["POST"])
     def api_strategy_default(name):
         """{"on": true}: the strategy picked first on every page (only one); {"on": false}: no default."""
+        if _owner():
+            return _owner()
         on = (request.get_json(silent=True) or {}).get("on", True) is not False
         return _err(lambda: (data.set_default(name, on), {})[1])
 
     @app.route("/studio/api/strategies/<name>/archive", methods=["POST"])
     def api_strategy_archive(name):
         """{"on": true}: hide it from the strategy pickers (kept with its presets, results and sessions); false: restore."""
+        if _owner():
+            return _owner()
         on = (request.get_json(silent=True) or {}).get("on", True) is not False
         if on and _busy(name):
             return jsonify(error="A session of this strategy is running: stop it first."), 400
@@ -140,10 +149,12 @@ def create_app(auth=None) -> Flask:
 
     @app.route("/studio/api/strategies/<name>/defaults", methods=["POST"])
     def api_strategy_defaults(name):
-        """{"params": {...}}: the strategy's default settings for new backtests, sweeps and sessions; {"reset": true}:
+        """{"params": {...}} (only the settings given change): the strategy's default settings for new backtests, sweeps and sessions; {"reset": true}:
         back to the code's defaults. Running sessions keep their own settings."""
+        if _owner():
+            return _owner()
         b = request.get_json(silent=True) or {}
-        return _err(lambda: {"saved": data.save_defaults(name, {} if b.get("reset") else (b.get("params") or {}))})
+        return _err(lambda: {"saved": data.save_defaults(name, {} if b.get("reset") else (b.get("params") or {}), bool(b.get("reset")))})
 
     @app.route("/studio/api/strategies/<name>/delete", methods=["POST"])
     def api_strategy_delete(name):

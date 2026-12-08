@@ -51,9 +51,12 @@ def prefs_file() -> Path:
 
 def prefs() -> dict:
     """{"default": name or None, "archived": [names], "params": {strategy: {key: value}}}"""
-    d = _json(prefs_file(), {}) or {}
-    return {"default": d.get("default") or None, "archived": [str(x) for x in d.get("archived") or []],
-            "params": {k: v for k, v in (d.get("params") or {}).items() if isinstance(v, dict)}}
+    d = _json(prefs_file(), {})
+    d = d if isinstance(d, dict) else {}                         # a hand-edited or broken file: ignored, never a 500
+    params = d.get("params") if isinstance(d.get("params"), dict) else {}
+    return {"default": d.get("default") if isinstance(d.get("default"), str) else None,
+            "archived": [str(x) for x in d.get("archived")] if isinstance(d.get("archived"), list) else [],
+            "params": {k: v for k, v in params.items() if isinstance(v, dict)}}
 
 
 def catalog() -> list[dict]:
@@ -64,9 +67,11 @@ def catalog() -> list[dict]:
         from algolab.paper import catalog as build
         cat = build()
     saved = _json(runtime() / "risk_defaults.json", {}) or {}
+    saved = saved if isinstance(saved, dict) else {}
     pr = prefs()
     for c in cat:
-        mine, own = saved.get(c.get("name")) or {}, pr["params"].get(c.get("name")) or {}
+        mine, own = saved.get(c.get("name")), pr["params"].get(c.get("name")) or {}
+        mine = mine if isinstance(mine, dict) else {}
         for p in c.get("params", []):
             k = str(p.get("key", ""))
             p["code_default"] = p.get("default")
@@ -120,13 +125,15 @@ def set_archived(name: str, on: bool = True) -> None:
     _save_prefs(d)
 
 
-def save_defaults(name: str, params: dict | None) -> dict:
-    """A strategy's own default settings (what new backtests, sweeps and sessions start with). Only values that differ
-    from the code's are kept; empty params = back to the code's defaults. Returns what was kept."""
+def save_defaults(name: str, params: dict | None, reset: bool = False) -> dict:
+    """A strategy's own default settings (what new backtests, sweeps and sessions start with). The settings given
+    replace those saved; settings not given keep their saved value. Only values that differ from the code's are kept;
+    reset = back to the code's defaults. Returns what is now saved."""
     entry = _entry(name)
     clean = clean_params(entry, params or {})
     code = {p["key"]: p.get("code_default", p.get("default")) for p in entry.get("params", [])}
-    keep = {k: v for k, v in clean.items() if v != code.get(k)}
+    now = {} if reset else {p["key"]: p["default"] for p in entry.get("params", []) if p.get("default") != code.get(p["key"])}
+    keep = {k: v for k, v in {**now, **clean}.items() if v != code.get(k)}
     d = prefs()
     d["params"][name] = {k: v for k, v in keep.items() if not k.startswith("risk.")}
     _save_prefs(d)

@@ -83,7 +83,7 @@ function described(p) {   // what differs from the strategy's defaults, in words
   const out = [];
   for (const [k, v] of Object.entries(p.params || {})) {
     const d = S.catalog.params.find(x => x.key === k);
-    if (!d || d.default == v) continue;
+    if (!d || (d.code_default ?? d.default) == v) continue;
     out.push(`${d.label.replace(/\s*\((?:[^()]*)\)\s*$/, "").replace(/…$/, "").replace(/^…/, "")}: ${v === true ? "on" : v === false ? "off" : v}`);
   }
   return out.length ? out.slice(0, 6).join(" · ") + (out.length > 6 ? ` · +${out.length - 6} more` : "") : "The strategy's defaults";
@@ -633,7 +633,7 @@ TABS_EXTRA.analysis = function () {
 // ---- Settings: default strategy, default settings, archive, delete (8 Dec 2026) -----------------------------------
 const shownVal = v => v === true ? "on" : v === false ? "off" : v == null || v === "" ? "–" : String(v);
 function settingsTab() {
-  const s = S.strategy, ps = S.catalog.params, can = ME.can_use;
+  const s = S.strategy, ps = S.catalog.params, can = ME.owner, del = ME.can_use;   // settings: owner; delete: as Strategy Developer
   if (!DEFS || DEFS.strategy !== s.name) DEFS = {strategy: s.name, vals: Object.fromEntries(ps.map(d => [d.key, d.default]))};
   const changed = ps.filter(d => d.code_default !== undefined && String(d.default) !== String(d.code_default));
   const row = d => {
@@ -666,10 +666,11 @@ function settingsTab() {
           ${can ? (busy ? '<p class="muted" style="margin:0">A session of this strategy is running: stop it first.</p>' : '<button type="button" class="btn ghost" data-arch1="1" style="width:100%">Archive</button>') : ""}`}</div>
     <div class="card"><p class="h2">Delete</p>
       ${s.built ? `<p style="margin:0 0 10px">Deletes this strategy, its presets and its saved defaults. Saved backtests stay under Results. This cannot be undone.</p>
-          ${can ? (busy ? '<p class="muted" style="margin:0">A session of this strategy is running: stop it first.</p>'
+          ${del ? (busy ? '<p class="muted" style="margin:0">A session of this strategy is running: stop it first.</p>'
             : `<button type="button" class="btn danger${ARM.sdel ? " armed" : ""}" data-sdel="1" style="width:100%">${ARM.sdel ? "Tap again to delete" : "Delete strategy"}</button>`) : ""}`
         : '<p class="muted" style="margin:0">This strategy comes with the code, so it cannot be deleted here. Archive it to hide it everywhere.</p>'}
-      <div class="err" id="sErr" role="alert"></div></div>`;
+      <div class="err" id="sErr" role="alert"></div></div>
+    ${can ? "" : '<p class="muted">Only the owner can change the default strategy, default settings and the archive.</p>'}`;
 }
 function readDefs() {
   for (const d of S.catalog.params) { const el = $("d_" + d.key); if (el) DEFS.vals[d.key] = el.type === "checkbox" ? el.checked : el.value; }
@@ -687,7 +688,7 @@ function wireSettings(r) {
           await again(Object.keys(j.saved).length ? "Default settings saved." : "Saved: the built-in defaults."); }
     catch (e) { $("defErr").textContent = e.message; b.disabled = false; } });
   on("[data-defreset]", async b => {
-    if (!ARM.reset) { readDefs(); ARM.reset = 1; draw(r); return; }
+    if (!ARM.reset) { readDefs(); ARM.reset = 1; draw(r); setTimeout(() => { if (ARM.reset) { delete ARM.reset; if (route() && route().tab === "settings") draw(r); } }, 4000); return; }
     try { await post(`strategies/${name}/defaults`, {reset: true}); await again("Back to the built-in defaults."); }
     catch (e) { $("defErr").textContent = e.message; } });
   on("[data-arch1]", async b => { b.disabled = true;
@@ -828,6 +829,8 @@ function wire(r) {
   });
   if (r.tab === "backtests") wireResults(() => draw(r));      // the grouped results (overrides the older handlers above)
   if (r.tab === "settings") wireSettings(r);
+  const tab = document.querySelector(".tabs a.on");          // narrow phones: the open tab scrolled into view
+  if (tab && tab.scrollIntoView) tab.scrollIntoView({block: "nearest", inline: "center"});
 }
 async function strategy(r) {
   S = await api("strategies/" + encodeURIComponent(r.name));
