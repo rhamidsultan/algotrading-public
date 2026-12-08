@@ -1,4 +1,4 @@
-// Algo Studio: Strategies and each strategy's page (Overview, Presets, Backtests, Sessions).
+// Algo Studio: Strategies and each strategy's page (Overview, Presets, Backtests, Sessions, Analysis, Settings).
 // Routes: #/  ·  #/s/<strategy>/<tab>. Data from /studio/api/ (studio/app.py).
 
 const $ = id => document.getElementById(id);
@@ -12,7 +12,7 @@ const NEXT = {Draft: "Next: run a backtest", Backtested: "Next: paper trade it",
 
 let SHARE = null, SHARES = null, IMP = {code: "", pv: null};
 let AN = null, AN_PRESET = "", AN_DAYS = 10, CMP = {days: 14};
-let ME = {}, FILTER = "All", EDIT = null, ARM = {}, S = null, KEEP = null, BT = null;
+let ME = {}, FILTER = "All", EDIT = null, ARM = {}, S = null, KEEP = null, BT = null, DEFS = null, MSG = "";
 let QS = {kind: "backtest", preset: "", lots: "", dataset: "", period: "365", target: "server", feed: "kite", label: ""};
 
 async function api(url, opt) {
@@ -49,18 +49,27 @@ function figs(s) {
     : `<div>${label}<b>–</b></div>`;
   return `<div class="figs"><div>Backtest<b class="${cls(b.net)}">${inr(b.net)}</b>${b.max_dd != null ? "DD " + inr(b.max_dd) : "not run"}</div>${f("paper", "Paper")}${f("shadow", "Shadow")}${f("live", "Live")}</div>`;
 }
+const marks = s => (s.is_default ? '<span class="pill Default" title="Picked first on every page">★ Default</span>' : "")
+  + (s.archived ? '<span class="pill Archived">Archived</span>' : "");
 async function list() {
   const d = await api("strategies");
-  const ss = d.strategies, count = st => ss.filter(s => s.stage === st).length;
-  const shown = ss.filter(s => FILTER === "All" || s.stage === FILTER).sort((a, b) => STAGES.indexOf(b.stage) - STAGES.indexOf(a.stage) || a.title.localeCompare(b.title));
+  const all = d.strategies, ss = all.filter(s => !s.archived), arch = all.filter(s => s.archived);
+  const count = st => ss.filter(s => s.stage === st).length;
+  if (FILTER === "Archived" && !arch.length) FILTER = "All";
+  const shown = (FILTER === "Archived" ? arch : ss.filter(s => FILTER === "All" || s.stage === FILTER))
+    .sort((a, b) => (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0) || STAGES.indexOf(b.stage) - STAGES.indexOf(a.stage) || a.title.localeCompare(b.title));
+  const chips = ["All", ...STAGES.slice().reverse()].filter(st => st === "All" || count(st))
+    .map(st => [st, st === "All" ? ss.length : count(st)]).concat(arch.length ? [["Archived", arch.length]] : []);
   $("app").innerHTML = `<div class="top"><h1>Strategies</h1>${ME.can_use ? '<span class="acts2"><a class="btn ghost" href="#/import">Import</a><a class="btn" href="#/build">New strategy</a></span>' : ""}</div>
-    <div class="chips" role="group" aria-label="Filter by stage">${["All", ...STAGES.slice().reverse()].filter(st => st === "All" || count(st)).map(st =>
-      `<button type="button" class="chip${FILTER === st ? " on" : ""}" data-f="${st}" aria-pressed="${FILTER === st}">${st} ${st === "All" ? ss.length : count(st)}</button>`).join("")}</div>
+    <div class="chips" role="group" aria-label="Filter by stage">${chips.map(([st, n]) =>
+      `<button type="button" class="chip${FILTER === st ? " on" : ""}" data-f="${st}" aria-pressed="${FILTER === st}">${st} ${n}</button>`).join("")}</div>
+    ${FILTER === "Archived" ? '<p class="muted" style="margin:0 0 10px">Archived strategies are not offered on the Paper, Live, Backtest and Sweep pages. Their presets, results and sessions are kept. Open one to restore it.</p>' : ""}
     ${shown.map(s => `<div class="scard"><a class="cardmain" href="#/s/${encodeURIComponent(s.name)}/overview">
-      <div class="row"><span class="nm">${esc(s.title)}</span><span class="pill ${s.stage}">${s.stage}</span></div>
+      <div class="row"><span class="nm">${esc(s.title)}</span><span class="pills">${marks(s)}<span class="pill ${s.stage}">${s.stage}</span></span></div>
       <div class="muted">${s.presets} preset${s.presets === 1 ? "" : "s"} · ${esc(NEXT[s.stage])}</div>${s.backtest || s.paper || s.shadow || s.live ? figs(s) : ""}</a>
       ${s.backtests ? `<a class="cardfoot" href="#/results?s=${encodeURIComponent(s.name)}">${s.backtests} result${s.backtests === 1 ? "" : "s"}${s.best ? ` · best <b class="${cls(s.best.net)}">${inr(s.best.net)}</b>` : ""}<span>Results ›</span></a>` : ""}</div>`).join("")
-      || '<div class="card muted">No strategies at this stage.</div>'}`;
+      || '<div class="card muted">No strategies at this stage.</div>'}
+    ${ss.some(s => s.is_default) || !ss.length ? "" : `<p class="muted">No default strategy yet: open one › Settings › Make default, and every page picks it first.</p>`}`;
   document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { FILTER = b.dataset.f; list(); });
 }
 
@@ -621,6 +630,76 @@ TABS_EXTRA.analysis = function () {
       <div class="tiles">${rb.figs.map(fig).join("")}</div>${monthsChart(rb.months || [])}` : '<p class="muted" style="margin:0">No backtest yet.</p>'}</div>`;
 };
 
+// ---- Settings: default strategy, default settings, archive, delete (8 Dec 2026) -----------------------------------
+const shownVal = v => v === true ? "on" : v === false ? "off" : v == null || v === "" ? "–" : String(v);
+function settingsTab() {
+  const s = S.strategy, ps = S.catalog.params, can = ME.can_use;
+  if (!DEFS || DEFS.strategy !== s.name) DEFS = {strategy: s.name, vals: Object.fromEntries(ps.map(d => [d.key, d.default]))};
+  const changed = ps.filter(d => d.code_default !== undefined && String(d.default) !== String(d.code_default));
+  const row = d => {
+    const id = "d_" + d.key, v = DEFS.vals[d.key], diff = d.code_default !== undefined && String(v) !== String(d.code_default);
+    const hint = diff ? `<span class="muted"> · built-in ${esc(shownVal(d.code_default))}</span>` : "";
+    if (d.type === "bool") return `<div${diff ? ' class="hl"' : ""}><label><input type="checkbox" id="${esc(id)}"${v ? " checked" : ""}${can ? "" : " disabled"}>${esc(d.label)}${hint}</label></div>`;
+    if (d.choices) return `<div${diff ? ' class="hl"' : ""}><label for="${esc(id)}">${esc(d.label)}${hint}</label><select id="${esc(id)}"${can ? "" : " disabled"}>${d.choices.map(c => `<option${c == v ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></div>`;
+    return `<div${diff ? ' class="hl"' : ""}><label for="${esc(id)}">${esc(d.label)}${hint}</label><input id="${esc(id)}" value="${esc(v)}"${d.type === "int" || d.type === "float" ? ' inputmode="decimal"' : ""}${can ? "" : " disabled"}></div>`;
+  };
+  const own = ps.filter(d => d.group !== "risk"), risk = ps.filter(d => d.group === "risk");
+  const busy = S.sessions.some(x => x.running || x.wanted);
+  return `${MSG ? `<div class="ok" role="status" style="margin:0 0 10px">${esc(MSG)}</div>` : ""}
+    <div class="card"><p class="h2">Default strategy</p>
+      ${s.is_default ? `<p style="margin:0 0 10px">★ This is the default strategy: the Paper and Live start pages, Backtest, Sweep and the Sessions page pick it first.</p>`
+        : `<p style="margin:0 0 10px">Make this the strategy every page picks first (Paper and Live start pages, Backtest, Sweep, Sessions). Only one strategy can be the default.</p>`}
+      ${can ? (s.archived ? '<p class="muted" style="margin:0">Restore it from the archive to make it the default.</p>'
+        : `<button type="button" class="btn${s.is_default ? " ghost" : ""}" data-dflt="${s.is_default ? 0 : 1}" style="width:100%">${s.is_default ? "Stop using as default" : "★ Make default"}</button>`) : ""}</div>
+    <div class="card"><p class="h2">Default settings</p>
+      <p class="muted" style="margin:0 0 6px">What new backtests, sweeps and sessions of this strategy start with, and what “The strategy's defaults” means in Start and in presets. Running sessions keep their own settings.
+        ${changed.length ? `${changed.length} changed from the built-in defaults (highlighted).` : "Now the built-in defaults."}</p>
+      <div class="form">${own.map(row).join("")}</div>
+      ${risk.length ? `<details style="margin-top:12px"${risk.some(d => String(d.default) !== String(d.code_default)) ? " open" : ""}><summary>Orders &amp; stops</summary><div class="form">${risk.map(row).join("")}</div></details>` : ""}
+      <div class="err" id="defErr" role="alert"></div>
+      ${can ? `<div class="acts" style="grid-template-columns:1fr 1fr;margin-top:12px"><button type="button" class="btn ghost${ARM.reset ? " armed" : ""}" data-defreset="1"${changed.length ? "" : " disabled"}>${ARM.reset ? "Tap again to reset" : "Reset to built-in"}</button>
+        <button type="button" class="btn" data-defsave="1">Save defaults</button></div>` : ""}</div>
+    <div class="card"><p class="h2">${s.archived ? "Archived" : "Archive"}</p>
+      ${s.archived ? `<p style="margin:0 0 10px">Archived: not offered on the Paper, Live, Backtest and Sweep pages. Its presets, results and sessions are kept.</p>
+          ${can ? '<button type="button" class="btn" data-arch1="0" style="width:100%">Restore</button>' : ""}`
+        : `<p style="margin:0 0 10px">Hide this strategy from the strategy pickers without losing anything: presets, saved backtests and sessions stay, and you can restore it any time.</p>
+          ${can ? (busy ? '<p class="muted" style="margin:0">A session of this strategy is running: stop it first.</p>' : '<button type="button" class="btn ghost" data-arch1="1" style="width:100%">Archive</button>') : ""}`}</div>
+    <div class="card"><p class="h2">Delete</p>
+      ${s.built ? `<p style="margin:0 0 10px">Deletes this strategy, its presets and its saved defaults. Saved backtests stay under Results. This cannot be undone.</p>
+          ${can ? (busy ? '<p class="muted" style="margin:0">A session of this strategy is running: stop it first.</p>'
+            : `<button type="button" class="btn danger${ARM.sdel ? " armed" : ""}" data-sdel="1" style="width:100%">${ARM.sdel ? "Tap again to delete" : "Delete strategy"}</button>`) : ""}`
+        : '<p class="muted" style="margin:0">This strategy comes with the code, so it cannot be deleted here. Archive it to hide it everywhere.</p>'}
+      <div class="err" id="sErr" role="alert"></div></div>`;
+}
+function readDefs() {
+  for (const d of S.catalog.params) { const el = $("d_" + d.key); if (el) DEFS.vals[d.key] = el.type === "checkbox" ? el.checked : el.value; }
+  return DEFS.vals;
+}
+function wireSettings(r) {
+  const on = (sel, fn) => document.querySelectorAll(sel).forEach(el => el.onclick = () => fn(el));
+  const name = encodeURIComponent(S.strategy.name), again = async msg => { MSG = msg; DEFS = null; ARM = {}; await strategy(r); };
+  document.querySelectorAll("[id^=d_]").forEach(el => el.onchange = () => { readDefs(); MSG = ""; });
+  on("[data-dflt]", async b => { b.disabled = true;
+    try { await post(`strategies/${name}/default`, {on: b.dataset.dflt === "1"}); await again(b.dataset.dflt === "1" ? "Now the default strategy." : "No default strategy now."); }
+    catch (e) { $("sErr").textContent = e.message; b.disabled = false; } });
+  on("[data-defsave]", async b => { b.disabled = true; $("defErr").textContent = "";
+    try { const j = await post(`strategies/${name}/defaults`, {params: readDefs()});
+          await again(Object.keys(j.saved).length ? "Default settings saved." : "Saved: the built-in defaults."); }
+    catch (e) { $("defErr").textContent = e.message; b.disabled = false; } });
+  on("[data-defreset]", async b => {
+    if (!ARM.reset) { readDefs(); ARM.reset = 1; draw(r); return; }
+    try { await post(`strategies/${name}/defaults`, {reset: true}); await again("Back to the built-in defaults."); }
+    catch (e) { $("defErr").textContent = e.message; } });
+  on("[data-arch1]", async b => { b.disabled = true;
+    try { await post(`strategies/${name}/archive`, {on: b.dataset.arch1 === "1"}); await again(b.dataset.arch1 === "1" ? "Archived." : "Restored."); }
+    catch (e) { $("sErr").textContent = e.message; b.disabled = false; } });
+  on("[data-sdel]", async b => {
+    if (!ARM.sdel) { readDefs(); ARM.sdel = 1; draw(r); setTimeout(() => { if (ARM.sdel) { delete ARM.sdel; if (route() && route().tab === "settings") draw(r); } }, 4000); return; }
+    delete ARM.sdel; b.disabled = true;
+    try { await post(`strategies/${name}/delete`, {}); MSG = ""; location.hash = "#/"; }
+    catch (e) { $("sErr").textContent = e.message; b.disabled = false; } });
+}
+
 const TABS = {
   overview() {
     const s = S.strategy, cur = STAGES.indexOf(s.stage), running = S.sessions.filter(x => x.running);
@@ -650,6 +729,7 @@ const TABS = {
   backtests() {
     return resultsBody(S.strategy.name) + `<button type="button" class="btn ghost" data-with="" data-as="backtest" style="width:100%;margin-top:4px">Run a backtest</button>`;
   },
+  settings: settingsTab,
   sessions() {
     return `<div class="card"><p class="h2">Sessions</p>${S.sessions.length ? S.sessions.map(sessLine).join("") : '<p class="muted" style="margin:0">No paper, shadow or live sessions yet.</p>'}</div>`;
   },
@@ -673,10 +753,10 @@ function editor() {
 function draw(r) {
   const s = S.strategy;
   $("app").innerHTML = `<a href="#/">‹ Strategies</a>
-    <div class="top" style="margin:6px 0 2px"><h1>${esc(s.title)}</h1><span class="pill ${s.stage}">${s.stage}</span></div>
+    <div class="top" style="margin:6px 0 2px"><h1>${esc(s.title)}</h1><span class="pills">${marks(s)}<span class="pill ${s.stage}">${s.stage}</span></span></div>
     <p class="muted" style="margin:0">${esc(s.description)}</p>
     ${s.built ? `<p style="margin:6px 0 0"><span class="pill Draft">Built in Studio</span> ${ME.can_use ? `<a href="#/build/${encodeURIComponent(s.name)}">Edit in Strategy Developer ›</a>` : ""}</p>` : ""}
-    <nav class="tabs" aria-label="${esc(s.title)}">${[["overview", "Overview"], ["presets", "Presets"], ["backtests", "Backtests"], ["sessions", "Sessions"], ["analysis", "Analysis"]]
+    <nav class="tabs" aria-label="${esc(s.title)}">${[["overview", "Overview"], ["presets", "Presets"], ["backtests", "Backtests"], ["sessions", "Sessions"], ["analysis", "Analysis"], ["settings", "Settings"]]
       .map(([k, t]) => `<a href="#/s/${encodeURIComponent(s.name)}/${k}" class="${r.tab === k ? "on" : ""}"${r.tab === k ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>
     <div>${(TABS[r.tab] || TABS_EXTRA[r.tab] || TABS.overview)()}</div>`;
   wire(r);
@@ -747,6 +827,7 @@ function wire(r) {
     } catch (e) { $("perr").textContent = e.message; }
   });
   if (r.tab === "backtests") wireResults(() => draw(r));      // the grouped results (overrides the older handlers above)
+  if (r.tab === "settings") wireSettings(r);
 }
 async function strategy(r) {
   S = await api("strategies/" + encodeURIComponent(r.name));
@@ -773,5 +854,5 @@ async function show() {
     else if (r) await strategy(r); else { document.title = "Algo Studio"; await list(); }
   } catch (e) { $("app").innerHTML = `<div class="card down">${esc(e.message)}</div>`; }
 }
-window.addEventListener("hashchange", () => { EDIT = null; ARM = {}; KEEP = null; SHARE = null; show(); window.scrollTo(0, 0); });
+window.addEventListener("hashchange", () => { EDIT = null; ARM = {}; KEEP = null; SHARE = null; DEFS = null; MSG = ""; show(); window.scrollTo(0, 0); });
 api("me").then(m => { ME = m; show(); }).catch(e => { $("app").innerHTML = `<div class="card down">${esc(e.message)}</div>`; });

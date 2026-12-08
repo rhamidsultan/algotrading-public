@@ -483,18 +483,28 @@ def _mode(x):
 RISK_DEFAULTS = RT / "risk_defaults.json"     # Orders & stops saved per strategy (owner): {strategy: {key: value}}
 
 
+STRATEGY_PREFS = RT / "strategy_prefs.json"  # Algo Studio › Strategies: {"default", "archived": [..], "params": {strategy: {..}}}
+
+
 def _catalog():
-    """Strategies and their settings (written by the engine), with the Orders & stops defaults saved for each."""
+    """Strategies and their settings (written by the engine), with the defaults saved for each (Algo Studio › Strategies:
+    its own settings; the Orders & stops), and flags for the default strategy (first in the list, picked first on every
+    page) and archived ones (left out of the strategy pickers; sessions already started with one still resume)."""
     cat = _json(RT / "strategies.json", []) or []
     saved = _json(RISK_DEFAULTS, {}) or {}
+    pr = _json(STRATEGY_PREFS, {}) or {}
+    own_all, archived, default = pr.get("params") or {}, set(pr.get("archived") or []), pr.get("default")
     for c in cat:
-        mine = saved.get(c.get("name")) or {}
-        if mine:
-            for p in c.get("params", []):
-                k = str(p.get("key", ""))
-                if k.startswith("risk.") and k[5:] in mine:
-                    p["default"] = mine[k[5:]]
-    return cat
+        mine, own = saved.get(c.get("name")) or {}, own_all.get(c.get("name")) or {}
+        for p in c.get("params", []):
+            k = str(p.get("key", ""))
+            if k.startswith("risk.") and k[5:] in mine:
+                p["default"] = mine[k[5:]]
+            elif not k.startswith("risk.") and k in own:
+                p["default"] = own[k]
+        c["archived"] = c.get("name") in archived
+        c["is_default"] = bool(default) and c.get("name") == default and not c["archived"]
+    return sorted(cat, key=lambda c: not c["is_default"])
 
 
 def _split_risk(params):
@@ -5452,10 +5462,6 @@ details.sec>.sb{padding:0 0 12px}
 .cal .nav button{font:inherit;border:1px solid var(--line);background:none;color:var(--text);border-radius:8px;padding:2px 10px;cursor:pointer}
 .cal .nav button:disabled{opacity:.35;cursor:default}
 @media (max-width:520px){.cal .d{min-height:46px;padding:3px}.cal .d .v{font-size:11px}.cal .d .k{display:none}}
-.paygrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
-.paymini{border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer}
-.paymini.sel{border-color:var(--accent)}
-.minibox{height:170px;position:relative;margin:6px 0}
 .log{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);max-height:260px;overflow:auto;white-space:pre-wrap;margin:0}
 .banner{background:var(--card);border:1px solid var(--warn);border-radius:12px;padding:12px 14px;margin-bottom:12px;font-size:14px}
 .err{color:var(--down);font-size:14px}
@@ -5649,9 +5655,6 @@ details.sec>summary .st{display:inline-flex;align-items:center;gap:6px}
   </div>
 
   <div id="overView" class="hide">
-    <div class="card" id="payoffs"><h2 style="margin-top:0">Payoffs</h2>
-      <div class="lgd"><span><i class="sw ex"></i>At expiry</span><span><i class="sw"></i>Today</span><span><i class="sw ix"></i>Index now</span></div>
-      <div class="paygrid" id="payGrid"></div></div>
     <div class="card cal" id="calAll"></div>
   </div>
 
@@ -5768,11 +5771,13 @@ async function post(url, body) {
   return j;
 }
 const stratOf = name => (last.catalog || []).find(c => c.name === name);
+// strategy pickers leave out archived strategies (Algo Studio › Strategies), unless the page was opened for one (?strategy=)
+const pickable = cat => cat.filter(c => !c.archived || c.name === new URLSearchParams(location.search).get("strategy"));
 const isOn = x => x.running || !!x.desired;
 
 // ---- start form -------------------------------------------------------------
 function renderForm() {
-  const c = $("controls"), cat = last.catalog || [];
+  const c = $("controls"), cat = pickable(last.catalog || []);
   const head = "Settings";
   if (!cat.length) { c.innerHTML = `<h2>${head}</h2><div class="empty">The Algo Lab engine has not started yet.</div>`; return; }
   const key = cat.map(x => x.name).join(",");
@@ -5801,9 +5806,10 @@ function renderForm() {
     <div class="row"><button class="btn" id="startBtn">Start</button><span class="err" id="formErr"></span></div>
     <div class="note">Starts a new session with its own account. To continue an existing one, use Resume on its card in Sessions.</div>`;
   $("strat").onchange = () => { fillParams(); modeUI(); };
-  const want = QS.get("strategy");
-  if (want && stratOf(want)) $("strat").value = want;
-  else if (LIVEPAGE) { const r = cat.find(c => c.live_ready); if (r) $("strat").value = r.name; }   // Live: a strategy that can trade
+  const want = QS.get("strategy"), dflt = cat.find(c => c.is_default);
+  if (want && cat.some(c => c.name === want)) $("strat").value = want;
+  else if (LIVEPAGE) { const r = dflt && dflt.live_ready ? dflt : cat.find(c => c.live_ready); if (r) $("strat").value = r.name; }   // Live: a strategy that can trade
+  else if (dflt) $("strat").value = dflt.name;                                                       // the default strategy (Algo Studio › Strategies)
   document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = modeUI);
   $("startBtn").onclick = start;
   fillParams();
@@ -6317,24 +6323,7 @@ function drawPayoff(id, box, p) {
   update();
 }
 
-// every session with open legs, one small payoff chart each; tap one to open it below
-function renderPayoffs() {
-  const ss = shown().filter(x => x.payoff), grid = $("payGrid");
-  if (!ss.length) { grid.innerHTML = '<div class="empty">No session has open positions right now.</div>'; return; }
-  Object.keys(charts).filter(k => k.startsWith("mini-")).forEach(k => { charts[k].destroy(); delete charts[k]; });
-  const nameOf = shortName;
-  grid.innerHTML = ss.map(x => { const p = x.payoff, open = p.loss_open_below || p.loss_open_above;
-    return `<div class="paymini ${x.id === selected ? "sel" : ""}" data-id="${esc(x.id)}">
-      <div class="row" style="justify-content:space-between;margin:0"><b>${esc(nameOf(x))}</b><span class="${sign(p.now)}"><b>${ainr(p.now)}</b></span></div>
-      <div class="mt" style="display:flex;align-items:center;gap:6px">${pips(p.legs.length)}<span>${esc(p.underlying)} ${nf(p.spot)} · exp ${dayShort(p.first_expiry)}</span></div>
-      <div class="minibox"><canvas></canvas></div>
-      <div class="mt">Max <span class="up">▲ ${ainr(p.max_profit)}</span> <span class="down">▼ ${ainr(p.max_loss)}${open ? "+" : ""}</span>${p.breakevens.length ? " · BE " + p.breakevens.map(nf).join(" / ") : ""}</div></div>`; }).join("");
-  grid.querySelectorAll(".paymini").forEach(el => {
-    const x = ss.find(s => s.id === el.dataset.id);
-    if (window.Chart) charts["mini-" + x.id] = payChart(el.querySelector("canvas"), x.payoff, true);
-    el.onclick = () => { open[x.id + "payoff"] = true; saveOpen(); location.href = `/${KIND}#${encodeURIComponent(x.id)}`; };
-  });
-}
+// payoff charts are only on one session's own card (Sessions), not on the overview (Hamid, 8 Dec 2026)
 
 // ---- calendar of closed cycles: each day's booked P&L (after charges), by the day the cycle closed ----------
 const calMonth = {}, calPick = {};
@@ -6504,7 +6493,7 @@ function items() {
     return {id: x.id, name: shortName(x), mode: d.mode || (s && s.mode) || "paper",
             state: x.running ? "live" : x.desired ? "wait" : "", stateText: x.running ? "Running" : x.desired ? "Waiting to start" : "Stopped",
             legs: s ? s.positions.length : 0, open: s ? s.open : null, total: s ? s.total : null, time: s ? s.time : "", day: dayPnl(x),
-            feed: d.feed || (s && s.feed) || "", chip: x.label || shortName(x),
+            feed: d.feed || (s && s.feed) || "", chip: x.label || shortName(x), strategy: x.strategy,
             idle: (d.mode || (s && s.mode)) === "live" && !x.running && !x.desired && !!(s && s.positions.length),
             // a running session whose last update is 3+ minutes behind the newest one
             stale: x.running && t && newest - t > 180000 ? clock(t) : ""};
@@ -6579,10 +6568,16 @@ function renderSummary() {
     : `<div class="empty">No sessions yet. <a href="/${KIND}/new">Start one</a>.</div>`;
 }
 
+// with nothing picked: the first session of the default strategy (Algo Studio › Strategies), else the first one
+function firstPick(it) {
+  const d = (last.catalog || []).find(c => c.is_default), m = d && it.find(i => i.strategy === d.name);
+  return m ? m.id : it.length ? it[0].id : "";
+}
+
 // Sessions page: one oval button per strategy (name and today's P&L), three to a row
 function renderChips() {
   const it = items();
-  if (!it.find(i => i.id === selected)) selected = it.length ? it[0].id : "";
+  if (!it.find(i => i.id === selected)) selected = firstPick(it);
   $("chips").innerHTML = it.length ? it.map(i => `<button type="button" class="chip ${i.id === selected ? "sel" : ""}" data-id="${esc(i.id)}" title="${esc(i.stateText)}">
       <span class="cn"><span class="dot ${i.state}"></span> ${esc(i.chip)}</span>
       <span class="cv ${sign(i.day || 0)}">${i.day == null ? "–" : ainr(i.day)}<span class="cl"> today</span></span></button>`).join("")
@@ -6638,7 +6633,7 @@ const TAGS = {short_straddle: [["Unlimited risk", "risk"], ["Positional"]], prem
   put_credit_spread: [["Defined risk", "good"], ["Bullish"]], event_iron_fly: [["Defined risk", "good"], ["Events only"]],
   blaze_butterfly: [["Defined risk", "good"], ["Weekly"]]};
 function renderPicker() {
-  const cat = last.catalog || [], ss = last.sessions || [];
+  const cat = pickable(last.catalog || []), ss = last.sessions || [];
   const key = cat.map(c => c.name).join(",") + "|" + ss.filter(isOn).map(x => x.strategy).join(",") + "|" + (MG().time || "") + (MG().requested ? "r" : "");
   if (key === pickFor) return;
   pickFor = key;
@@ -6649,7 +6644,7 @@ function renderPicker() {
       · <button class="link" type="button" id="mRefresh">${mg.requested ? "update asked" : "update now"}</button></div><div class="picks">${(LIVEPAGE ? [...cat].sort((a, b) => (b.live_ready ? 1 : 0) - (a.live_ready ? 1 : 0)) : cat).map(c => {
     const n = ss.filter(x => x.strategy === c.name && isOn(x)).length;
     const tags = (TAGS[c.name] || []).concat(LIVEPAGE ? [c.live_ready ? ["Live ready", "good"] : ["Paper only", ""]] : []);
-    return `<button type="button" class="scard" data-s="${esc(c.name)}"><b>${esc(c.title)}</b>
+    return `<button type="button" class="scard" data-s="${esc(c.name)}"><b>${c.is_default ? '<span title="Default strategy">★</span> ' : ""}${esc(c.title)}</b>
       <span>${tags.map(([t, k]) => `<span class="tag ${k || ""}">${esc(t)}</span>`).join("")}</span>
       <span class="d">${esc(c.description)}</span>${marginOf(c.name) ? `<span class="mg">Margin ${lakh(marginOf(c.name).margin)} <small>per ${esc(marginOf(c.name).unit)}</small></span>` : ""}${n ? `<span class="run">${n} running</span>` : ""}</button>`;
   }).join("")}</div>`;
@@ -6703,9 +6698,9 @@ function render() {
   $("grandSub").innerHTML = withS.length ? `${pips(Math.min(openLegs, 1))} ${openLegs} open leg${openLegs === 1 ? "" : "s"}` : (MODE_FILTER && modeFilter !== "all" ? `No ${modeFilter.toUpperCase()} sessions.` : LIVEPAGE ? "No shadow or live sessions yet." : "No paper sessions yet.");
   // The cards below are rebuilt on every refresh. Hold their height while they are rebuilt and put the page
   // back where it was, so reading the bottom of a long page (iPhone Safari especially) never jumps up.
-  const y = window.scrollY, held = ["detail", "payGrid", "calAll", "chips"].map(id => $(id)).filter(Boolean);
+  const y = window.scrollY, held = ["detail", "calAll", "chips"].map(id => $(id)).filter(Boolean);
   held.forEach(el => { el.style.minHeight = el.offsetHeight + "px"; });
-  if (OVERVIEW) { renderSummary(); renderArchive(); renderPayoffs(); renderCalAll(); }
+  if (OVERVIEW) { renderSummary(); renderArchive(); renderCalAll(); }
   else { renderChips(); renderDetail(); }
   if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -7028,7 +7023,10 @@ async function applyPreset(setVal, done) {
 }
 const presetFor = name => PRESET && PRESET.strategy === name ? {id: PRESET.id} : null;
 function fill() {
-  $("strategy").innerHTML = D.strategies.map(s => `<option value="${esc(s.name)}">${esc(s.title || s.name)}</option>`).join("");
+  const wantS = new URLSearchParams(location.search).get("strategy");
+  D.strategies = D.strategies.filter(s => !s.archived || s.name === wantS);          // archived strategies: not offered
+  $("strategy").innerHTML = D.strategies.map(s => `<option value="${esc(s.name)}">${s.is_default ? "★ " : ""}${esc(s.title || s.name)}</option>`).join("");
+  const dfltS = D.strategies.find(s => s.is_default); if (dfltS) $("strategy").value = dfltS.name;   // the default strategy first
   $("dataset").innerHTML = D.datasets.map(d => `<option value="${esc(d.name)}">${d.sec1 ? `NIFTY 1-second · ${d.days.length} day${d.days.length === 1 ? "" : "s"}, ${dd(d.from)} – ${dd(d.to)}`
     : `${esc(d.name.replace("_minute", ""))} 1-minute${d.from ? ` · ${dd(d.from)} – ${dd(d.to)}` : ""}`}</option>`).join("");
   const want = new URLSearchParams(location.search).get("strategy");
@@ -7393,7 +7391,10 @@ async function applyPreset(setVal, done) {
 }
 const presetFor = name => PRESET && PRESET.strategy === name ? {id: PRESET.id} : null;
 function fill() {
-  $("strategy").innerHTML = D.strategies.map(s => `<option value="${esc(s.name)}">${esc(s.title || s.name)}</option>`).join("");
+  const wantS = new URLSearchParams(location.search).get("strategy");
+  D.strategies = D.strategies.filter(s => !s.archived || s.name === wantS);          // archived strategies: not offered
+  $("strategy").innerHTML = D.strategies.map(s => `<option value="${esc(s.name)}">${s.is_default ? "★ " : ""}${esc(s.title || s.name)}</option>`).join("");
+  const dfltS = D.strategies.find(s => s.is_default); if (dfltS) $("strategy").value = dfltS.name;   // the default strategy first
   $("dataset").innerHTML = D.datasets.map(d => `<option value="${esc(d.name)}">${d.sec1 ? `NIFTY 1-second · ${d.days.length} day${d.days.length === 1 ? "" : "s"}, ${dd(d.from)} – ${dd(d.to)}`
     : `${esc(d.name.replace("_minute", ""))} 1-minute${d.from ? ` · ${dd(d.from)} – ${dd(d.to)}` : ""}`}</option>`).join("");
   const td = D.datasets.find(d => d.sec1) || D.datasets.find(d => d.name === "NIFTY_minute"); if (td) $("dataset").value = td.name;   // 1-second first

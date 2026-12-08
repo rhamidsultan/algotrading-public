@@ -15,5 +15,5 @@ def test_the_live_page_carries_the_review_fixes(tmp_path, monkeypatch):
     page = a.test_client().get("/live").get_data(as_text=True)
     for needle in ('"Close all & stop"', '"Resume")', '"Sync")', "Stopped with ${s.positions.length} open leg",
                    'class="badge idle"', "(live && held ? \"\" : ibtn(\"delete\"", '["Paper only", ""]',
-                   "const r = cat.find(c => c.live_ready)", ".pnlseg button{", "#stopAllLive{min-height:38px"):
+                   "const r = dflt && dflt.live_ready ? dflt : cat.find(c => c.live_ready)", ".pnlseg button{", "#stopAllLive{min-height:38px"):
         assert needle in page, needle
