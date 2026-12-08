@@ -2,6 +2,7 @@
 
 Dated, newest first. One line each; link the pull request when there is one.
 
+- 2026-12-08 — expiry_cheap_strangle enabled for LIVE the same day, as an exception to paper-first and before a full order-execution review (Hamid).
 - 2026-12-08 — New strategy expiry_cheap_strangle (expiry day, sell call and put under Rs 20 at 14:45, 3x stop per leg, all settings configurable); paper first, starting today (Hamid; pull request "expiry-cheap-strangle").
 - 2026-12-08 — Payoff charts only on a session's own card, not on Paper/Live › Overview. A Strategies page (Algo Studio › Strategies › Settings) to archive, delete, change a strategy's default settings and pick one default strategy, picked first on every other page (pull request "strategies-page").
 - 2026-10-26 — One 1-minute price set per index (NIFTY, Bank Nifty, Sensex): `data/spot/<INDEX>_minute.csv` =

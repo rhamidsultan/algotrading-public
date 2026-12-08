@@ -11,7 +11,9 @@ Newest information first within each section.
   its own stop; square-off 15:25 (15:30 = settle). One cycle a day, no re-entry. A session started late enters up to
   15:00. Live and paper pick strikes from Zerodha market prices only (a failed request's model price is skipped); a
   side with nothing in range yet, or not filled, is tried again each bar until 15:00. Re-check / Resume work. All of these are settings (lots, entry/last-entry/exit time, max/min premium, stop multiple, sides).
-- `live_ready = False`: paper only until an order-execution review for live (reviewed for paper 8 Dec). Margin check on the Margins page
+- **Live enabled 8 Dec (Hamid's exception, pull request "expiry-cheap-strangle-live")**, before a full order-execution review: it uses
+  the same live paths as intraday_strangle (protective SL per leg at Zerodha from `leg_levels`, capped under the
+  upper circuit; `on_stop_filled`; legs opened together). Not yet seen live: watch the first session. Margin check on the Margins page
   sells the two legs it would pick now. Not yet backtested on real prices.
 
 ## Strategies page: default strategy, archive, delete, default settings; payoffs off the overviews (8 Dec 2026, pull request "strategies-page")
