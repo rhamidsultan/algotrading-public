@@ -2,6 +2,7 @@
 
 Dated, newest first. One line each; link the pull request when there is one.
 
+- 2026-12-08 — Payoff charts only on a session's own card, not on Paper/Live › Overview. A Strategies page (Algo Studio › Strategies › Settings) to archive, delete, change a strategy's default settings and pick one default strategy, picked first on every other page (pull request "strategies-page").
 - 2026-10-26 — One 1-minute price set per index (NIFTY, Bank Nifty, Sensex): `data/spot/<INDEX>_minute.csv` =
   TrueData history + Zerodha's daily bars. With the 1-second bars of the last few trading days, these alone show on
   the Data and Backtests screens. Old copies (TrueData-only 1-minute files, pre-fill backups) move to `data/archive/`;

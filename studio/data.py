@@ -41,21 +41,128 @@ def _age(path: Path) -> float:
         return 1e9
 
 
-# ---- strategies -------------------------------------------------------------------------------------------
+# ---- strategies ----------------------------------------------------------------------------------------------
+# Strategies page (8 Dec 2026): the default strategy (picked first on every page), archived strategies (hidden from the
+# pickers) and each strategy's own default settings. The dashboard's pages read the same file (algolab_panel._catalog).
+# Orders & stops defaults stay in risk_defaults.json, as the Backtest and Sweep pages save them.
+def prefs_file() -> Path:
+    return runtime() / "strategy_prefs.json"
+
+
+def prefs() -> dict:
+    """{"default": name or None, "archived": [names], "params": {strategy: {key: value}}}"""
+    d = _json(prefs_file(), {})
+    d = d if isinstance(d, dict) else {}                         # a hand-edited or broken file: ignored, never a 500
+    params = d.get("params") if isinstance(d.get("params"), dict) else {}
+    return {"default": d.get("default") if isinstance(d.get("default"), str) else None,
+            "archived": [str(x) for x in d.get("archived")] if isinstance(d.get("archived"), list) else [],
+            "params": {k: v for k, v in params.items() if isinstance(v, dict)}}
+
+
 def catalog() -> list[dict]:
-    """The strategies and their settings (the engine's list), with each one's saved Orders & stops defaults."""
+    """The strategies and their settings (the engine's list), with each one's saved defaults (its own settings and its
+    Orders & stops), whether it is the default strategy or archived. The default strategy comes first."""
     cat = _json(runtime() / "strategies.json")
     if not cat:
         from algolab.paper import catalog as build
         cat = build()
     saved = _json(runtime() / "risk_defaults.json", {}) or {}
+    saved = saved if isinstance(saved, dict) else {}
+    pr = prefs()
     for c in cat:
-        mine = saved.get(c.get("name")) or {}
+        mine, own = saved.get(c.get("name")), pr["params"].get(c.get("name")) or {}
+        mine = mine if isinstance(mine, dict) else {}
         for p in c.get("params", []):
             k = str(p.get("key", ""))
+            p["code_default"] = p.get("default")
             if k.startswith("risk.") and k[5:] in mine:
                 p["default"] = mine[k[5:]]
-    return cat
+            elif not k.startswith("risk.") and k in own:
+                p["default"] = own[k]
+        c["archived"] = c.get("name") in pr["archived"]
+        c["is_default"] = c.get("name") == pr["default"] and not c["archived"]
+    return sorted(cat, key=lambda c: not c["is_default"])
+
+
+def _entry(name: str) -> dict:
+    entry = next((c for c in catalog() if c["name"] == name), None)
+    if entry is None:
+        raise LookupError("Unknown strategy.")
+    return entry
+
+
+def _save_prefs(d: dict) -> None:
+    _write(prefs_file(), {"default": d.get("default") or None, "archived": sorted(set(d.get("archived") or [])),
+                          "params": {k: v for k, v in (d.get("params") or {}).items() if v}})
+
+
+def set_default(name: str, on: bool = True) -> None:
+    """Make a strategy the default (only one), or clear it. An archived one cannot be the default."""
+    entry = _entry(name)
+    d = prefs()
+    if on:
+        if entry["archived"]:
+            raise ValueError("Restore the strategy from the archive first.")
+        d["default"] = name
+    elif d["default"] == name:
+        d["default"] = None
+    _save_prefs(d)
+
+
+def set_archived(name: str, on: bool = True) -> None:
+    """Archive a strategy (hidden from the strategy pickers; its sessions, presets and results are kept) or restore it.
+    Archiving the default strategy clears the default."""
+    _entry(name)
+    d = prefs()
+    arch = set(d["archived"])
+    if on:
+        arch.add(name)
+        if d["default"] == name:
+            d["default"] = None
+    else:
+        arch.discard(name)
+    d["archived"] = sorted(arch)
+    _save_prefs(d)
+
+
+def save_defaults(name: str, params: dict | None, reset: bool = False) -> dict:
+    """A strategy's own default settings (what new backtests, sweeps and sessions start with). The settings given
+    replace those saved; settings not given keep their saved value. Only values that differ from the code's are kept;
+    reset = back to the code's defaults. Returns what is now saved."""
+    entry = _entry(name)
+    clean = clean_params(entry, params or {})
+    code = {p["key"]: p.get("code_default", p.get("default")) for p in entry.get("params", [])}
+    now = {} if reset else {p["key"]: p["default"] for p in entry.get("params", []) if p.get("default") != code.get(p["key"])}
+    keep = {k: v for k, v in {**now, **clean}.items() if v != code.get(k)}
+    d = prefs()
+    d["params"][name] = {k: v for k, v in keep.items() if not k.startswith("risk.")}
+    _save_prefs(d)
+    risk_file = runtime() / "risk_defaults.json"
+    saved = _json(risk_file, {}) or {}
+    risk = {k[5:]: v for k, v in keep.items() if k.startswith("risk.")}
+    if risk:
+        saved[name] = risk
+    else:
+        saved.pop(name, None)
+    if risk or risk_file.exists():
+        _write(risk_file, saved)
+    return keep
+
+
+def forget_strategy(name: str) -> None:
+    """A deleted strategy: drop its default flag, archive mark, saved defaults and presets."""
+    d = prefs()
+    if d["default"] == name:
+        d["default"] = None
+    d["archived"] = [x for x in d["archived"] if x != name]
+    d["params"].pop(name, None)
+    _save_prefs(d)
+    saved = _json(runtime() / "risk_defaults.json", {}) or {}
+    if saved.pop(name, None) is not None:
+        _write(runtime() / "risk_defaults.json", saved)
+    allp = presets()
+    if allp.pop(name, None) is not None:
+        _write(presets_file(), allp)
 
 
 # ---- presets ----------------------------------------------------------------------------------------------
@@ -214,6 +321,7 @@ def summary(entry: dict, all_sessions: list, all_runs: list) -> dict:
     out = {"name": entry["name"], "title": (entry.get("title") or entry["name"]).split(" (")[0],
            "description": entry.get("description", ""), "live_ready": entry.get("live_ready", False),
            "built": bool(entry.get("built")),
+           "archived": bool(entry.get("archived")), "is_default": bool(entry.get("is_default")),
            "stage": stage(mine, rr), "presets": len(presets(entry["name"])), "backtest": rr[0] if rr else None,
            "best": max((r for r in rr if isinstance(r.get("net"), (int, float))), key=lambda r: r["net"], default=None),
            "backtests": len(rr)}

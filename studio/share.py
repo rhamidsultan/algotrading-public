@@ -195,7 +195,7 @@ def preview(code: str) -> dict:
     have = next(((k, v) for k, v in mine.items() if (v.get("share") or {}).get("id") == p["id"]), None)
     out = {"share": p, "checks": checks, "ok": True, "params": clean,
            "described": [{"label": _label(entry, k), "value": v} for k, v in clean.items()
-                         if v != next((x.get("default") for x in entry["params"] if x["key"] == k), None)]}
+                         if v != next((x.get("code_default", x.get("default")) for x in entry["params"] if x["key"] == k), None)]}
     if have:
         old = have[1].get("params") or {}
         out["update_of"] = {"id": have[0], "name": have[1]["name"], "version": (have[1].get("share") or {}).get("version"),

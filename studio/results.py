@@ -231,7 +231,7 @@ def settings_of(m: dict) -> dict:
 
 def _labels(strategy: str) -> dict:
     entry = next((c for c in data.catalog() if c["name"] == strategy), None) or {}
-    return {p["key"]: {"label": re.sub(r"\s*\([^()]*\)\s*$", "", p["label"]), "default": p.get("default"),
+    return {p["key"]: {"label": re.sub(r"\s*\([^()]*\)\s*$", "", p["label"]), "default": p.get("code_default", p.get("default")),
                        "group": p.get("group", "")} for p in entry.get("params", [])}
 
 

@@ -4,6 +4,24 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
+## Strategies page: default strategy, archive, delete, default settings; payoffs off the overviews (8 Dec 2026, pull request "strategies-page")
+
+- **Algo Studio › Strategies › (a strategy) › Settings:** Make default (one strategy; picked first on Paper/Live
+  › Start a session, Backtest › Run and Sweep, and the Sessions page opens on its session; ★ on the lists);
+  Default settings (all its settings and Orders & stops: what new backtests, sweeps and sessions start with; only
+  values that differ from the code are kept; Reset to built-in); Archive / Restore (hidden from those pickers,
+  presets, results and sessions kept; refused while a session runs; archiving the default clears it); Delete
+  (strategies made in Strategy Developer only, with their presets and defaults; built-in ones can only be archived).
+  The list has an "Archived (n)" filter.
+- Kept in `runtime/strategy_prefs.json` (`default`, `archived`, `params`); Orders & stops defaults stay in
+  `risk_defaults.json`. The dashboard reads both (`algolab_panel._catalog`: `is_default`, `archived`).
+- Default strategy, default settings and archive: owner only (they change every login's pages); Delete as Strategy
+  Developer (Algo Lab "use"). A saved default reaches backtests and sweeps (the runner now drops only the code's own
+  default); "changed" chips, Deploy counts, Results and shares still measure from the code's defaults. Edit / Copy /
+  Deploy of a session whose strategy is archived still work. A broken `strategy_prefs.json` is ignored.
+- **Payoff charts** are no longer on Paper › Overview and Live › Overview; each session's own card (Sessions) keeps
+  its payoff chart.
+
 ## Summary › Prices: no more false "No new price for 277778 h" (27 Nov 2026, pull request "prices-health")
 
 - The check read the engine's `runtime/feed_status.json` (JSON) as a bare timestamp; that always failed and its
