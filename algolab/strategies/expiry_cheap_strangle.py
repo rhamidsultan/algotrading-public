@@ -29,7 +29,7 @@ class ExpiryCheapStrangle(Strategy):
     description = ("On expiry days only, at 14:45 IST sells the call and the put priced just under Rs 20 (the "
                    "dearest strike under that), each with its own stop at 3x its sold price. Squares off at 15:25. "
                    "Premium limit, stop multiple, times, sides and lots are all settings.")
-    live_ready = False   # paper only until the order-execution-reviewer has checked it for live
+    live_ready = True    # enabled for live by Hamid on 8 Dec 2026, before a full order-execution review
     # Orders & stops set to "framework": the strategy's own stops, switched off (algolab/risk.py)
     STOP_OFF = {"stop_mult": 1e6}
     PARAMS = {

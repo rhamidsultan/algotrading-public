@@ -70,7 +70,7 @@ def test_listed_with_its_settings():
     cls = load_strategies()["expiry_cheap_strangle"]
     assert {"lots", "entry_time", "max_premium", "stop_mult", "exit_time", "sides"} <= set(cls.PARAMS)
     assert cls.PARAMS["entry_time"].default == "14:45" and cls.PARAMS["max_premium"].default == 20.0
-    assert cls.PARAMS["stop_mult"].default == 3.0 and not cls.live_ready
+    assert cls.PARAMS["stop_mult"].default == 3.0 and cls.live_ready
 
 
 def test_does_nothing_before_entry_time_or_on_a_non_expiry_day():
