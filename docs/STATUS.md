@@ -9,8 +9,9 @@ Newest information first within each section.
 - Expiry days only (nearest listed expiry = today). At 14:45 IST sells the OTM call and put priced just under Rs 20
   (the dearest strike in Rs 1-20), opened together; each leg is bought back at 3x its sold price, the other leg keeps
   its own stop; square-off 15:25 (15:30 = settle). One cycle a day, no re-entry. A session started late enters up to
-  15:00. All of these are settings (lots, entry/last-entry/exit time, max/min premium, stop multiple, sides).
-- `live_ready = False`: paper only until the order-execution-reviewer has checked it. Margin check on the Margins page
+  15:00. Live and paper pick strikes from Zerodha market prices only (a failed request's model price is skipped); a
+  side with nothing in range yet, or not filled, is tried again each bar until 15:00. Re-check / Resume work. All of these are settings (lots, entry/last-entry/exit time, max/min premium, stop multiple, sides).
+- `live_ready = False`: paper only until an order-execution review for live (reviewed for paper 8 Dec). Margin check on the Margins page
   sells the two legs it would pick now. Not yet backtested on real prices.
 
 ## Strategies page: default strategy, archive, delete, default settings; payoffs off the overviews (8 Dec 2026, pull request "strategies-page")

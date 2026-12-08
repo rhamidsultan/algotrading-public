@@ -4,8 +4,9 @@ own stop at 3x its sold price.
   Day        expiry days only (the nearest listed expiry is today); nothing on other days, nothing held overnight.
   Entry      at `entry_time` (14:45 IST), on each side (`sides`), sell the out-of-the-money option priced under
              `max_premium` (Rs 20) and at least `min_premium`: the dearest such strike (closest to Rs 20).
-             Both legs are opened together. A side with no option in that range is skipped (logged).
-             A session started after `entry_time` enters at once, up to `last_entry_time`.
+             Both legs are opened together. Only live market prices are used to pick (never model prices). A side
+             with no option in that range yet is tried again each bar until `last_entry_time`. A session started
+             after `entry_time` enters at once, up to `last_entry_time`.
   Leg stops  each leg is bought back when its price reaches `stop_mult` (3x) its sold price. The other leg is
              kept with its own stop.
   Exit       everything left at `exit_time` (15:25). "15:30" = hold to expiry and let it settle.
@@ -83,9 +84,15 @@ class ExpiryCheapStrangle(Strategy):
         if not strikes:
             return None, None
         q = ctx.quotes([ctx.option(expiry, k, right) for k in strikes])
+        live = getattr(ctx, "is_live_feed", None)
+        if live is None:
+            live = type(getattr(ctx, "feed", None)).__name__ == "KiteFeed"
         best = None
         for k in strikes:
-            px = q[ctx.option(expiry, k, right)].last
+            quote = q[ctx.option(expiry, k, right)]
+            if live and getattr(quote, "source", "market") != "market":   # a failed Zerodha request: a model price
+                continue
+            px = quote.last
             if px is None or px != px or not (p.min_premium <= px < p.max_premium):
                 continue
             if best is None or px > best[1]:
@@ -94,6 +101,12 @@ class ExpiryCheapStrangle(Strategy):
 
     def _contract(self, ctx, right: str, leg: dict):
         return ctx.option(date.fromisoformat(self.day["expiry"]), leg["strike"], right)
+
+    def _hold_to_expiry(self) -> bool:
+        return parse_time(self.p.exit_time) >= parse_time("15:30")
+
+    def _wanted(self) -> list:
+        return ["CE", "PE"] if self.p.sides == "both" else [self.p.sides]
 
     def _leg_out(self, contract, why: str, ctx) -> None:
         d = self.day
@@ -109,61 +122,72 @@ class ExpiryCheapStrangle(Strategy):
         p, now = self.p, ctx.now
         today, t = now.date(), now.time()
         d = self.day
+        in_window = parse_time(p.entry_time) <= t <= parse_time(p.last_entry_time)
         if d is None or d.get("date") != today.isoformat():
             if ctx.positions:        # left from an earlier day (the session was off at the close)
                 close_shorts_first(ctx, "Square-off (left from an earlier day)")
             expiry = next(iter(ctx.expiries()), None)
-            if expiry != today:
-                return
-            if not (parse_time(p.entry_time) <= t <= parse_time(p.last_entry_time)):
+            if expiry != today or not in_window:
                 return
             return self._enter(ctx, expiry)
         if d.get("skip") or d.get("closed"):
             return
-        if p.exit_time != "15:30" and t >= parse_time(p.exit_time):
+        if not self._hold_to_expiry() and t >= parse_time(p.exit_time):
             return self._close_day(ctx, "Square-off")
-        if not ctx.positions:
-            if not any(leg["open"] for leg in d["legs"].values()) or t >= parse_time("15:30"):
-                return self._close_day(ctx, "all legs out" if t < parse_time("15:30") else "settled at expiry")
+        if in_window and any(r not in d["legs"] for r in self._wanted()):
+            self._enter(ctx, date.fromisoformat(d["expiry"]))     # a side not sold yet: try it again
         for right, leg in d["legs"].items():
             if not leg["open"]:
                 continue
             c = self._contract(ctx, right, leg)
-            if c not in ctx.positions:
+            if c not in ctx.positions:          # closed by the session's risk rules (or settled)
+                leg["open"] = False
+                ctx.log(f"{right} {leg['strike']}: no longer held (closed by the session)")
                 continue
             px = ctx.price(c)
             if px and px == px and px >= leg["stop"]:
                 ctx.close(c, f"Leg stop {right} at {px:.2f} ({p.stop_mult:g}x {leg['sold']:.2f})")
                 leg["open"] = False
+        if d["legs"] and not any(leg["open"] for leg in d["legs"].values()) and not ctx.positions:
+            if t > parse_time(p.last_entry_time) or all(r in d["legs"] for r in self._wanted()):
+                self._close_day(ctx, "all legs out" if t < parse_time("15:30") else "settled at expiry")
 
     def _enter(self, ctx, expiry: date) -> None:
-        p = self.p
-        rights = ["CE", "PE"] if p.sides == "both" else [p.sides]
+        """Sell the sides not sold yet today. Nothing in range: try again next bar, until last_entry_time."""
+        p, today = self.p, ctx.now.date().isoformat()
+        d = self.day if self.day and self.day.get("date") == today else None
+        todo = [r for r in self._wanted() if not d or r not in d["legs"]]
         picks = {}
-        for right in rights:
+        for right in todo:
             k, px = self._pick(ctx, expiry, right)
-            if k is None:
-                ctx.log(f"No {right} priced Rs {p.min_premium:g}-{p.max_premium:g}: {right} not sold today")
-                continue
-            picks[right] = (k, px)
+            if k is not None:
+                picks[right] = (k, px)
+        missing = [r for r in todo if r not in picks]
+        told = self.__dict__.setdefault("_told", set())
+        for r in missing:
+            if (today, r) not in told:
+                told.add((today, r))
+                ctx.log(f"No {r} priced Rs {p.min_premium:g}-{p.max_premium:g} at market prices yet: "
+                        f"trying again until {p.last_entry_time}")
         if not picks:
-            self.day = {"date": ctx.now.date().isoformat(), "skip": f"no option priced Rs {p.min_premium:g}-{p.max_premium:g}"}
-            ctx.log(f"No entry today: {self.day['skip']}")
             return
-        self.count += 1
-        group = f"{self.count:03d} | {ctx.now:%d %b %y}"
-        start = ctx.net_realized
-        fills = ctx.open_legs([(ctx.option(expiry, k, right), "SELL", p.lots, "Entry", group)
+        if d is None:
+            self.count += 1
+            d = {"date": today, "expiry": expiry.isoformat(), "group": f"{self.count:03d} | {ctx.now:%d %b %y}",
+                 "legs": {}, "start_realized": ctx.net_realized}
+            self.day = d
+        fills = ctx.open_legs([(ctx.option(expiry, k, right), "SELL", p.lots, "Entry", d["group"])
                                for right, (k, _) in picks.items()])
-        legs = {}
+        sold = []
         for (right, (k, px)), f in zip(picks.items(), fills):
-            sold = getattr(f, "price", None) or px          # the stop is measured from what was received
-            legs[right] = {"strike": k, "sold": sold, "stop": round(sold * p.stop_mult, 2), "open": True}
-        self.day = {"date": ctx.now.date().isoformat(), "expiry": expiry.isoformat(), "group": group,
-                    "legs": legs, "start_realized": start}
-        ctx.log(f"Day {group}: sold " + " and ".join(f"{leg['strike']} {r} at {leg['sold']:.2f} (stop {leg['stop']:.2f})"
-                                                       for r, leg in legs.items())
-                + f", NIFTY {ctx.spot:,.2f}")
+            price = getattr(f, "price", None) if f is not None else None
+            if not price:                        # not filled (live refusal, margin): not recorded as sold
+                ctx.log(f"{k} {right}: entry not filled")
+                continue
+            d["legs"][right] = {"strike": k, "sold": price, "stop": round(price * p.stop_mult, 2), "open": True}
+            sold.append(f"{k} {right} at {price:.2f} (stop {d['legs'][right]['stop']:.2f})")
+        if sold:
+            ctx.log(f"Day {d['group']}: sold " + " and ".join(sold) + f", NIFTY {ctx.spot:,.2f}")
 
     def _close_day(self, ctx, reason: str) -> None:
         d = self.day
@@ -175,6 +199,8 @@ class ExpiryCheapStrangle(Strategy):
 
     # ---- session hooks -------------------------------------------------
     def leg_levels(self, ctx) -> dict:
+        if self.p.stop_mult > 100:              # stops switched off ("framework"): no SL to show or send
+            return {}
         d = self.day or {}
         out = {}
         for c in ctx.positions:
@@ -191,3 +217,18 @@ class ExpiryCheapStrangle(Strategy):
 
     def on_squared_off(self, ctx, contract, qty, reason) -> None:
         self._leg_out(contract, "closed by the session's stop", ctx)
+
+    def recheck_today(self, today: str) -> str | None:
+        d = self.day
+        if d and d.get("date") == today and d.get("skip"):
+            why, self.day = d["skip"], None
+            return why
+        self.__dict__.get("_told", set()).clear()
+        return None
+
+    def fresh_cycle(self, today: str) -> str | None:
+        d = self.day
+        if d and d.get("date") == today and not d.get("closed"):
+            was, self.day = d.get("group", ""), None
+            return f"today's cycle ({was}) set aside: a new one starts at the next bar (until {self.p.last_entry_time})"
+        return None

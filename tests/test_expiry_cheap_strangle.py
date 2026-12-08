@@ -17,6 +17,8 @@ class FakeCtx:
         self.chain, self.spot, self.now = chain, spot, now
         self.px, self.positions, self.fills, self.logs = {}, {}, [], []
         self.strike_step, self.net_realized, self.unrealized = 50, 0.0, 0.0
+        self.model, self.refuse = set(), set()
+        self.is_live_feed = True
 
     def expiries(self):
         return [EXP, EXP + timedelta(days=7)]
@@ -31,7 +33,8 @@ class FakeCtx:
         return self.px.get(c, self.chain.get((c.strike, c.right), 0.0))
 
     def quotes(self, cs):
-        return {c: SimpleNamespace(last=self._last(c)) for c in cs}
+        return {c: SimpleNamespace(last=self._last(c), source="model" if (c.strike, c.right) in self.model else "market")
+                for c in cs}
 
     def price(self, c):
         return self._last(c)
@@ -39,6 +42,9 @@ class FakeCtx:
     def open_legs(self, legs):
         out = []
         for c, side, lots, reason, group in legs:
+            if (c.strike, c.right) in self.refuse:
+                out.append(None)
+                continue
             self.positions[c] = SimpleNamespace(qty=-65 * lots, group=group)
             self.fills.append((side, c.strike, c.right, self._last(c), reason, self.now.time()))
             out.append(SimpleNamespace(price=self._last(c)))
@@ -125,7 +131,50 @@ def test_state_survives_a_restart_and_late_start_enters_until_last_entry_time():
     assert not late.fills
 
 
-def test_no_option_in_range_means_no_trade():
+def test_no_option_in_range_means_no_trade_and_it_keeps_trying_until_last_entry():
     s, ctx = _strategy(max_premium=0.6, min_premium=0.55), FakeCtx(CHAIN)
     s.on_bar(ctx)
-    assert not ctx.fills and s.day["skip"]
+    assert not ctx.fills and s.day is None and len(ctx.logs) == 2
+    ctx.now = datetime(2026, 12, 8, 14, 46)
+    s.on_bar(ctx)
+    assert len(ctx.logs) == 2                                       # said once a side
+
+
+def test_model_prices_are_never_picked_and_a_missing_side_is_sold_later():
+    s, ctx = _strategy(), FakeCtx(CHAIN)
+    ctx.model = {(24800, "PE"), (24750, "PE"), (24700, "PE")}       # the PE request failed: model prices
+    s.on_bar(ctx)
+    assert [(f[1], f[2]) for f in ctx.fills] == [(25250, "CE")]
+    ctx.model, ctx.now = set(), datetime(2026, 12, 8, 14, 46)
+    s.on_bar(ctx)
+    assert [(f[1], f[2]) for f in ctx.fills] == [(25250, "CE"), (24750, "PE")]
+    assert s.day["group"].startswith("001") and set(s.day["legs"]) == {"CE", "PE"}
+
+
+def test_a_leg_not_filled_is_not_recorded_as_sold():
+    s, ctx = _strategy(), FakeCtx(CHAIN)
+    ctx.refuse = {(24750, "PE")}
+    s.on_bar(ctx)
+    assert set(s.day["legs"]) == {"CE"} and any("not filled" in m for m in ctx.logs)
+
+
+def test_a_leg_closed_by_the_session_is_marked_out_and_framework_stops_send_no_sl():
+    s, ctx = _strategy(), FakeCtx(CHAIN)
+    s.on_bar(ctx)
+    ctx.positions.pop(ctx.option(EXP, 24750, "PE"))
+    ctx.now = datetime(2026, 12, 8, 14, 50)
+    s.on_bar(ctx)
+    assert not s.day["legs"]["PE"]["open"] and s.day["legs"]["CE"]["open"]
+    off = _strategy(stop_mult=1e6)
+    off.set_state(s.get_state())
+    assert off.leg_levels(ctx) == {}
+
+
+def test_fresh_cycle_after_stop_allows_a_new_entry():
+    s, ctx = _strategy(), FakeCtx(CHAIN)
+    s.on_bar(ctx)
+    ctx.positions.clear()
+    assert s.fresh_cycle("2026-12-08")
+    ctx.now = datetime(2026, 12, 8, 14, 55)
+    s.on_bar(ctx)
+    assert len(ctx.positions) == 2 and s.day["group"].startswith("002")
