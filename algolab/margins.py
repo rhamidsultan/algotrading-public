@@ -78,6 +78,20 @@ def enter_now(strategy, ctx) -> str:
             raise ValueError(f"no {right} priced under Rs {p.max_premium:g}")
         ctx.buy(ctx.option(expiry, k, right), p.lots, "Margin check")
         return f"{p.lots} lot, one option bought (the premium)"
+    if name == "expiry_cheap_strangle":     # the call and put it would sell, on the nearest expiry
+        expiry = ctx.pick_expiry(0)
+        if expiry is None:
+            raise ValueError("no expiry listed")
+        rights = ["CE", "PE"] if p.sides == "both" else [p.sides]
+        sold = 0
+        for right in rights:
+            k, _ = strategy._pick(ctx, expiry, right)
+            if k is not None:
+                ctx.sell(ctx.option(expiry, k, right), p.lots, "Margin check")
+                sold += 1
+        if not sold:
+            raise ValueError(f"no option priced under Rs {p.max_premium:g}")
+        return f"{p.lots} lot per leg"
     if name == "open_high_retest":          # buys only: the premium of an at-the-money option
         expiry = ctx.pick_expiry(getattr(p, "min_dte", 0))
         if expiry is None:
