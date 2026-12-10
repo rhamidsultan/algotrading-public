@@ -79,7 +79,7 @@ VIEW = {   # GET addresses: exact paths, path prefixes
     "portfolio": ({"/", "/stock", "/gold", "/export.csv", "/api/data", "/api/live", "/api/history", "/api/stock",
                    "/api/gold"}, ()),
     "us": ({"/us", "/api/us"}, ("/api/us/",)),
-    "market_data": ({"/market-data", "/chart"}, ("/api/market-data/", "/api/chart/")),
+    "market_data": ({"/market-data", "/chart", "/sectors", "/api/sectors"}, ("/api/market-data/", "/api/chart/")),
     "paper": ({"/paper", "/paper/overview"}, ()),
     "live": ({"/live", "/live/overview", "/api/live/settings"}, ()),   # POST /api/live/settings: owner
     "backtests": ({"/backtests", "/api/backtests", "/backtests/run", "/backtests/sweep", "/api/backtest-runner", "/studio/",

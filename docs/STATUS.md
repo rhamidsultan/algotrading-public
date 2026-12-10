@@ -4,6 +4,16 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
+## Data › Sectors: sector rotation map (10 Dec 2026, pull request "sector-rotation")
+
+- New page **Data › Sectors** (`/sectors`, `/api/sectors`): the 17 NSE sector indices against NIFTY 50 (or NIFTY 500) as a
+  rotation map. Across: RS-Ratio = 100 x WMA(RS, 14) / WMA(RS, 36), RS = 100 x sector / benchmark; up: momentum =
+  100 x RS-Ratio / RS-Ratio 8 sessions ago (weekly: 5 / 15 / 5 weeks). Quadrants Leading / Weakening / Lagging /
+  Improving, a tail of the last 1-30 points, and a table with each sector's quadrant and how long it has been there.
+  Formula: the openly published variant used by Tradl's "Sector Rotation" (not the licensed RRG one).
+- Day closes from Zerodha (`historical_data`, one request per index, kept 30 minutes); index names Zerodha does not
+  list are named on the page. Needs the dashboard's Zerodha login, like Chart. Access: the "market_data" view.
+
 ## New strategy: expiry_cheap_strangle, paper only (8 Dec 2026, pull request "expiry-cheap-strangle")
 
 - Expiry days only (nearest listed expiry = today). At 14:45 IST sells the OTM call and put priced just under Rs 20

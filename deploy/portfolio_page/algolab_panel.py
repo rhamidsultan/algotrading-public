@@ -3941,13 +3941,13 @@ NAV = [("Summary", "/summary", ("/summary",)), ("Portfolio", "/", ("/", "/gold",
        ("Live", "/live/overview", ("/live", "/live/overview", "/positions", "/live/new", "/order-test")),
        ("Algo Lab", "/backtests/run", ("/backtests", "/backtests/run", "/backtests/sweep", "/backtests/compare")),
        ("Studio", "/studio/", ("/studio/",)),
-       ("Data", "/market-data", ("/market-data", "/chart"))]
+       ("Data", "/market-data", ("/market-data", "/chart", "/sectors"))]
 SUBNAV = {"/": [("India", "/"), ("Stocks", "/stock"), ("US", "/us")],
           "/paper/overview": [("Overview", "/paper/overview"), ("Sessions", "/paper"), ("Start a session", "/paper/new")],
           "/live/overview": [("Overview", "/live/overview"), ("Positions", "/positions"), ("Sessions", "/live"), ("Start a session", "/live/new"), ("Order test", "/order-test")],
           "/backtests/run": [("Run", "/backtests/run"), ("Sweep", "/backtests/sweep"), ("Compare with paper", "/backtests/compare"), ("Results", "/backtests")],
-          "/market-data": [("Stored data", "/market-data"), ("Chart", "/chart")]}
-_NAV_PATHS = {"/profile", "/summary", "/", "/stock", "/us", "/paper", "/paper/new", "/paper/overview", "/live", "/live/new", "/live/overview", "/backtests", "/backtests/run", "/backtests/sweep", "/backtests/compare", "/studio/", "/algo", "/gold", "/order-test", "/positions", "/market-data", "/chart", "/signout"}
+          "/market-data": [("Stored data", "/market-data"), ("Chart", "/chart"), ("Sectors", "/sectors")]}
+_NAV_PATHS = {"/profile", "/summary", "/", "/stock", "/us", "/paper", "/paper/new", "/paper/overview", "/live", "/live/new", "/live/overview", "/backtests", "/backtests/run", "/backtests/sweep", "/backtests/compare", "/studio/", "/algo", "/gold", "/order-test", "/positions", "/market-data", "/chart", "/sectors", "/signout"}
 _NO_NAV = ("/signin", "/login", "/callback", "/signout", "/offline")
 
 NAV_CSS = """<style id="sitenav-css">
@@ -4312,6 +4312,282 @@ def _quote_view(sym, q):
 
 def _err(e, code=400):
     return jsonify(error=str(e)), code
+
+
+# ---- sector rotation (Data › Sectors) ------------------------------------------------------------------------
+# Each NSE sector index against a benchmark (NIFTY 50 by default) as a rotation map. Across: RS-Ratio (is the
+# sector's relative-strength trend above its own longer trend?); up: RS-Momentum (is that still accelerating?).
+# Both are centred on 100. Quadrants: Leading (>=100, >=100), Weakening (>=100, <100), Lagging (<100, <100),
+# Improving (<100, >=100). The formula is the openly published variant (not the licensed JdK "RRG" one):
+#     RS        = 100 * sector close / benchmark close
+#     RS-Ratio  = 100 * WMA(RS, fast) / WMA(RS, slow)            WMA: linearly weighted, newest counts most
+#     RS-Mom    = 100 * RS-Ratio_t / RS-Ratio_(t - mom)
+# Daily: fast 14, slow 36, mom 8 sessions. Weekly (last close of each week): 5, 15, 5 weeks.
+# Closes come from Zerodha's day candles through the dashboard's own Kite login (cached 30 minutes).
+ROT_PARAMS = {"daily": {"fast": 14, "slow": 36, "mom": 8, "days_back": 420},
+              "weekly": {"fast": 5, "slow": 15, "mom": 5, "days_back": 1100}}
+ROT_BENCH = {"NIFTY": ("NIFTY 50",), "NIFTY500": ("NIFTY 500",)}
+# name shown -> Zerodha index names to try (Zerodha shortens some of NSE's names)
+ROT_SECTORS = [("Auto", ("NIFTY AUTO",)), ("Consumer Durables", ("NIFTY CONSR DURBL", "NIFTY CONSUMER DURABLES")),
+               ("Energy", ("NIFTY ENERGY",)), ("Financial Services", ("NIFTY FIN SERVICE", "NIFTY FINANCIAL SERVICES")),
+               ("FMCG", ("NIFTY FMCG",)), ("Healthcare", ("NIFTY HEALTHCARE", "NIFTY HEALTHCARE INDEX")),
+               ("India Defence", ("NIFTY IND DEFENCE", "NIFTY INDIA DEFENCE")), ("Infra", ("NIFTY INFRA", "NIFTY INFRASTRUCTURE")),
+               ("IT", ("NIFTY IT",)), ("Media", ("NIFTY MEDIA",)), ("Metal", ("NIFTY METAL",)),
+               ("Oil & Gas", ("NIFTY OIL AND GAS", "NIFTY OIL & GAS")), ("Pharma", ("NIFTY PHARMA",)),
+               ("Private Bank", ("NIFTY PVT BANK", "NIFTY PRIVATE BANK")), ("PSE", ("NIFTY PSE",)),
+               ("PSU Bank", ("NIFTY PSU BANK",)), ("Realty", ("NIFTY REALTY",))]
+ROT_TAIL_MAX = 60
+
+
+def _wma(xs, n):
+    """Linearly weighted moving average: weights 1..n, newest heaviest; None until n values are in."""
+    out, den = [None] * len(xs), n * (n + 1) / 2
+    for i in range(n - 1, len(xs)):
+        out[i] = sum(xs[i - n + 1 + j] * (j + 1) for j in range(n)) / den
+    return out
+
+
+def _to_weekly(closes):
+    """{day: close} -> {last trading day of each ISO week: its close}."""
+    last = {}
+    for d in sorted(closes):
+        y, w, _ = _date.fromisoformat(d).isocalendar()
+        last[(y, w)] = d
+    return {d: closes[d] for d in last.values()}
+
+
+def _quadrant(ratio, mom):
+    if ratio >= 100:
+        return "Leading" if mom >= 100 else "Weakening"
+    return "Improving" if mom >= 100 else "Lagging"
+
+
+def rotation_series(sector, bench, fast, slow, mom):
+    """sector, bench: {day: close}. -> [(day, RS-Ratio, RS-Momentum)] on the days both have, once there is enough
+    history (slow + mom sessions)."""
+    days = [d for d in sorted(set(sector) & set(bench)) if bench[d] and sector[d]]
+    rs = [100.0 * sector[d] / bench[d] for d in days]
+    f, s = _wma(rs, fast), _wma(rs, slow)
+    ratio = [100.0 * a / b if a is not None and b else None for a, b in zip(f, s)]
+    out = []
+    for i, d in enumerate(days):
+        if ratio[i] is None or i < mom or ratio[i - mom] is None:
+            continue
+        out.append((d, ratio[i], 100.0 * ratio[i] / ratio[i - mom]))
+    return out
+
+
+def rotation_map(closes, bench, tf="daily", tail=8):
+    """closes: {sector name: {day: close}}, bench: {day: close}. -> the map: for each sector its quadrant, latest
+    RS-Ratio and RS-Momentum, how many sessions it has been in that quadrant, and its last `tail` points."""
+    p = ROT_PARAMS[tf]
+    if tf == "weekly":
+        bench = _to_weekly(bench)
+    rows, as_of = [], ""
+    for name, c in closes.items():
+        ser = rotation_series(_to_weekly(c) if tf == "weekly" else c, bench, p["fast"], p["slow"], p["mom"])
+        if not ser:
+            continue
+        d, r, m = ser[-1]
+        q, n = _quadrant(r, m), 0
+        for _, rr, mm in reversed(ser):
+            if _quadrant(rr, mm) != q:
+                break
+            n += 1
+        as_of = max(as_of, d)
+        rows.append({"name": name, "quadrant": q, "rs": round(r, 2), "mom": round(m, 2), "days": n, "as_of": d,
+                     "tail": [[dd, round(rr, 2), round(mm, 2)] for dd, rr, mm in ser[-max(1, tail):]]})
+    order = {"Leading": 0, "Improving": 1, "Weakening": 2, "Lagging": 3}
+    rows.sort(key=lambda x: (order[x["quadrant"]], -x["rs"]))
+    return {"tf": tf, "as_of": as_of, "params": {k: v for k, v in p.items() if k != "days_back"}, "sectors": rows}
+
+
+def _index_tokens():
+    """Zerodha's NSE index list, loaded once a day: upper-case name -> instrument token."""
+    def load():
+        return {str(i["tradingsymbol"]).upper(): i["instrument_token"]
+                for i in _kite().instruments("NSE") if i.get("segment") == "INDICES"}
+    return _remember(("idx-tokens", _cdt.now().date().isoformat()), 86400, load)
+
+
+def _day_closes(token, days_back):
+    """{day: close} from Zerodha's day candles, kept 30 minutes (one request per index; Zerodha allows ~3 a second)."""
+    def load():
+        now = _cdt.now()
+        try:
+            rows = _kite().historical_data(token, now - _ctd(days=days_back), now, "day")
+        except Exception as e:  # noqa: BLE001
+            raise ChartError(f"Zerodha: {e}") from e
+        time.sleep(0.34)
+        return {str(r["date"])[:10]: float(r["close"]) for r in rows if r.get("close")}
+    return _remember(("dayc", token, days_back), 1800, load)
+
+
+@panel.route("/sectors")
+def sectors_page():
+    return Response(SECTORS_PAGE, mimetype="text/html")
+
+
+@panel.route("/api/sectors")
+def sectors_api():
+    tf = request.args.get("tf", "daily")
+    bench_key = request.args.get("bench", "NIFTY").upper()
+    if tf not in ROT_PARAMS or bench_key not in ROT_BENCH:
+        return _err("Unknown timeframe or benchmark")
+    try:
+        tail = max(1, min(int(request.args.get("tail", 8)), ROT_TAIL_MAX))
+    except ValueError:
+        return _err("Tail must be a number")
+    try:
+        tokens, back = _index_tokens(), ROT_PARAMS[tf]["days_back"]
+        btok = next((tokens[n] for n in ROT_BENCH[bench_key] if n in tokens), None)
+        if btok is None:
+            raise ChartError(f"Zerodha does not list the {bench_key} index.")
+        bench = _day_closes(btok, back)
+        closes, missing = {}, []
+        for name, cands in ROT_SECTORS:
+            tok = next((tokens[n] for n in cands if n in tokens), None)
+            if tok is None:
+                missing.append(name)
+                continue
+            closes[name] = _day_closes(tok, back)
+    except ChartError as e:
+        return _err(e, 503)
+    out = rotation_map(closes, bench, tf, tail)
+    return jsonify(dict(out, bench=bench_key, missing=missing))
+
+
+SECTORS_PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sectors · Portfolio</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#16181d;--muted:#646b78;--line:#e5e7eb;--up:#087a4c;--down:#c8323a;--accent:#2f6fed;--warn:#a06a1a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b22;--text:#e8eaee;--muted:#8b93a1;--line:#272b35;--up:#34c98a;--down:#f0626a;--accent:#6c9bff;--warn:#e0b34a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h1{font-size:20px;margin:0}
+.muted{color:var(--muted);font-size:13px}
+.chip{font:inherit;font-size:13px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--text);cursor:pointer}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+select{font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
+.chartbox{height:460px;position:relative;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);font-size:14px}
+th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+td.n{text-align:right}
+.q{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.q.Leading{color:#087a4c;background:#087a4c1f}.q.Weakening{color:#a06a1a;background:#a06a1a1f}
+.q.Lagging{color:#c8323a;background:#c8323a1f}.q.Improving{color:#2f6fed;background:#2f6fed1f}
+.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.err{color:var(--down);margin-top:10px}
+details summary{cursor:pointer;color:var(--accent)}
+code{font-size:13px}
+@media (max-width:760px){.chartbox{height:360px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h1>Sector rotation</h1><div class="muted" id="sub">Each NSE sector index against the benchmark</div></div>
+      <div class="row">
+        <select id="bench" aria-label="Benchmark"><option value="NIFTY">NIFTY 50</option><option value="NIFTY500">NIFTY 500</option></select>
+        <span class="row" id="tf"><button class="chip on" data-tf="daily">Daily</button><button class="chip" data-tf="weekly">Weekly</button></span>
+        <label class="muted">Tail <input type="range" id="tail" min="1" max="30" value="8" aria-label="Tail length"> <span id="tailN">8</span></label>
+      </div>
+    </div>
+    <div class="chartbox"><canvas id="cv" aria-label="Rotation map"></canvas></div>
+    <div class="err" id="err"></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between"><b id="count"></b>
+      <span class="row"><button class="chip" id="all">All</button><button class="chip" id="none">None</button></span></div>
+    <div style="overflow-x:auto"><table><thead><tr><th></th><th>Sector</th><th>Quadrant</th><th class="n">RS-Ratio</th><th class="n">Momentum</th><th class="n" id="daysH">Sessions</th></tr></thead>
+      <tbody id="rows"></tbody></table></div>
+  </div>
+  <div class="card">
+    <details><summary>How the map is built</summary>
+      <p class="muted"><code>RS = 100 × sector / benchmark</code> · <code>RS-Ratio = 100 × WMA(RS, fast) / WMA(RS, slow)</code> ·
+      <code>Momentum = 100 × RS-Ratio / RS-Ratio n sessions ago</code>. WMA weights the newest close most. Daily: 14 / 36 / 8 sessions;
+      weekly: 5 / 15 / 5 weeks. Leading = strong and rising, Weakening = strong but slowing, Lagging = weak and falling, Improving = weak
+      but turning up. "Sessions" counts how long a sector has been in its quadrant. Descriptive only: where money is leaning now, not where
+      it goes next. Closes from Zerodha.</p></details>
+  </div>
+</div>
+<script>
+(function () {
+  const $ = id => document.getElementById(id), css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const PAL = ["#2f6fed","#e8590c","#2b8a3e","#c2255c","#7048e8","#0b7285","#e67700","#5c940d","#a61e4d","#364fc7","#087f5b","#d9480f","#862e9c","#1971c2","#f08c00","#495057","#c92a2a"];
+  let tf = "daily", data = null, chart = null, hidden = new Set(JSON.parse(localStorageGet("sectorsHidden") || "[]"));
+  function localStorageGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } }
+  const color = name => PAL[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % PAL.length];
+  const quadBg = {id: "quadBg", beforeDraw(c) {
+    const {ctx, chartArea: a, scales: {x, y}} = c; if (!a) return;
+    const cx = Math.min(Math.max(x.getPixelForValue(100), a.left), a.right), cy = Math.min(Math.max(y.getPixelForValue(100), a.top), a.bottom);
+    const box = (l, t, r, b, col, txt, tx, ty, al) => { ctx.fillStyle = col; ctx.fillRect(l, t, r - l, b - t);
+      ctx.fillStyle = css("--muted"); ctx.font = "600 11px system-ui"; ctx.textAlign = al; ctx.fillText(txt, tx, ty); };
+    ctx.save();
+    box(a.left, a.top, cx, cy, "#2f6fed10", "IMPROVING", a.left + 8, a.top + 16, "left");
+    box(cx, a.top, a.right, cy, "#087a4c10", "LEADING", a.right - 8, a.top + 16, "right");
+    box(a.left, cy, cx, a.bottom, "#c8323a10", "LAGGING", a.left + 8, a.bottom - 8, "left");
+    box(cx, cy, a.right, a.bottom, "#a06a1a10", "WEAKENING", a.right - 8, a.bottom - 8, "right");
+    ctx.restore();
+  }};
+  const labels = {id: "labels", afterDatasetsDraw(c) {
+    const ctx = c.ctx; ctx.save(); ctx.font = "11px system-ui"; ctx.fillStyle = css("--text");
+    c.data.datasets.forEach((ds, i) => { const m = c.getDatasetMeta(i); const p = m.data[m.data.length - 1]; if (p && !m.hidden) ctx.fillText(ds.label, p.x + 7, p.y + 4); });
+    ctx.restore();
+  }};
+  async function load() {
+    $("err").textContent = "";
+    try {
+      const r = await fetch(`/api/sectors?tf=${tf}&tail=${$("tail").value}&bench=${$("bench").value}`, {cache: "no-store"});
+      const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status);
+      data = j; draw();
+    } catch (e) { $("err").textContent = e.message; }
+  }
+  function draw() {
+    const S = data.sectors, vis = S.filter(s => !hidden.has(s.name));
+    $("sub").textContent = `vs ${$("bench").selectedOptions[0].text} · ${tf} · as of ${data.as_of || "–"}` + (data.missing && data.missing.length ? ` · not at Zerodha: ${data.missing.join(", ")}` : "");
+    $("count").textContent = `${vis.length} of ${S.length} sectors shown`;
+    $("daysH").textContent = tf === "weekly" ? "Weeks" : "Sessions";
+    $("rows").innerHTML = S.map(s => `<tr><td><input type="checkbox" data-n="${esc(s.name)}" ${hidden.has(s.name) ? "" : "checked"} aria-label="Show ${esc(s.name)}"></td>
+      <td><span class="sw" style="background:${color(s.name)}"></span>${esc(s.name)}</td><td><span class="q ${s.quadrant}">${s.quadrant}</span></td>
+      <td class="n">${s.rs.toFixed(1)}</td><td class="n">${s.mom.toFixed(1)}</td><td class="n">${s.days}</td></tr>`).join("");
+    $("rows").querySelectorAll("input").forEach(b => b.onchange = () => { b.checked ? hidden.delete(b.dataset.n) : hidden.add(b.dataset.n); save(); draw(); });
+    const pts = vis.flatMap(s => s.tail), xs = pts.map(p => p[1]), ys = pts.map(p => p[2]);
+    const pad = (a, lo, hi) => { const m = Math.max(Math.abs(Math.min(...a, lo) - 100), Math.abs(Math.max(...a, hi) - 100)) * 1.12; return [100 - m, 100 + m]; };
+    const [x0, x1] = xs.length ? pad(xs, 99, 101) : [98, 102], [y0, y1] = ys.length ? pad(ys, 99, 101) : [98, 102];
+    const ds = vis.map(s => ({label: s.name, data: s.tail.map(p => ({x: p[1], y: p[2], d: p[0]})), showLine: true, borderColor: color(s.name),
+      backgroundColor: color(s.name), borderWidth: 1.5, pointRadius: s.tail.map((_, i) => i === s.tail.length - 1 ? 5 : 1.5)}));
+    if (chart) chart.destroy();
+    chart = new Chart($("cv"), {type: "scatter", data: {datasets: ds}, plugins: [quadBg, labels],
+      options: {responsive: true, maintainAspectRatio: false, animation: false,
+        plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => `${c.dataset.label} · ${c.raw.d}: RS ${c.raw.x.toFixed(1)}, Mom ${c.raw.y.toFixed(1)}`}}},
+        scales: {x: {min: x0, max: x1, title: {display: true, text: "Relative strength (RS-Ratio)", color: css("--muted")}, grid: {color: c => c.tick.value === 100 ? css("--muted") : css("--line")}, ticks: {color: css("--muted")}},
+                 y: {min: y0, max: y1, title: {display: true, text: "Momentum", color: css("--muted")}, grid: {color: c => c.tick.value === 100 ? css("--muted") : css("--line")}, ticks: {color: css("--muted")}}}}});
+  }
+  function save() { localStorageSet("sectorsHidden", JSON.stringify([...hidden])); }
+  $("tf").querySelectorAll("button").forEach(b => b.onclick = () => { tf = b.dataset.tf; $("tf").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); load(); });
+  $("tail").oninput = () => { $("tailN").textContent = $("tail").value; };
+  $("tail").onchange = load; $("bench").onchange = load;
+  $("all").onclick = () => { hidden.clear(); save(); if (data) draw(); };
+  $("none").onclick = () => { if (data) data.sectors.forEach(s => hidden.add(s.name)); save(); if (data) draw(); };
+  load();
+})();
+</script>
+</body>
+</html>
+"""
 
 
 # ---- backtests run on the server (Paper › Run a backtest) ----------------------------------
