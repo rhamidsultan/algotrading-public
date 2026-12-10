@@ -4,6 +4,16 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
+## Data › F&O pulse: PCR, max pain, OI floors and ceilings (10 Dec 2026, pull request "fno-pulse", needs "sector-rotation")
+
+- New page **Data › F&O pulse** (`/fno-pulse`, `/api/fno-pulse`): one expiry's chain (NIFTY, BANKNIFTY, FINNIFTY,
+  SENSEX; nearest expiry first) within ±6% of the index, live from Zerodha quotes (kept 60 s; the page refreshes
+  each minute). Shows PCR of open interest, max pain (the settlement at which option buyers collect least) and its
+  distance from the index, the three biggest put-OI floors below and call-OI ceilings above the index, the ATM
+  straddle's implied move (CE + PE premium, as a range), and India VIX's band (Calm <15, Moderate <20, Elevated <25,
+  Fear). Chart: call and put OI by strike with the index and max pain marked.
+- Idea from Tradl's "F&O Pulse" in its Morning Decode. No OI change yet (needs yesterday's OI stored). Access: "market_data".
+
 ## Data › Sectors: sector rotation map (10 Dec 2026, pull request "sector-rotation")
 
 - New page **Data › Sectors** (`/sectors`, `/api/sectors`): the 17 NSE sector indices against NIFTY 50 (or NIFTY 500) as a

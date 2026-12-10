@@ -3941,13 +3941,13 @@ NAV = [("Summary", "/summary", ("/summary",)), ("Portfolio", "/", ("/", "/gold",
        ("Live", "/live/overview", ("/live", "/live/overview", "/positions", "/live/new", "/order-test")),
        ("Algo Lab", "/backtests/run", ("/backtests", "/backtests/run", "/backtests/sweep", "/backtests/compare")),
        ("Studio", "/studio/", ("/studio/",)),
-       ("Data", "/market-data", ("/market-data", "/chart", "/sectors"))]
+       ("Data", "/market-data", ("/market-data", "/chart", "/sectors", "/fno-pulse"))]
 SUBNAV = {"/": [("India", "/"), ("Stocks", "/stock"), ("US", "/us")],
           "/paper/overview": [("Overview", "/paper/overview"), ("Sessions", "/paper"), ("Start a session", "/paper/new")],
           "/live/overview": [("Overview", "/live/overview"), ("Positions", "/positions"), ("Sessions", "/live"), ("Start a session", "/live/new"), ("Order test", "/order-test")],
           "/backtests/run": [("Run", "/backtests/run"), ("Sweep", "/backtests/sweep"), ("Compare with paper", "/backtests/compare"), ("Results", "/backtests")],
-          "/market-data": [("Stored data", "/market-data"), ("Chart", "/chart"), ("Sectors", "/sectors")]}
-_NAV_PATHS = {"/profile", "/summary", "/", "/stock", "/us", "/paper", "/paper/new", "/paper/overview", "/live", "/live/new", "/live/overview", "/backtests", "/backtests/run", "/backtests/sweep", "/backtests/compare", "/studio/", "/algo", "/gold", "/order-test", "/positions", "/market-data", "/chart", "/sectors", "/signout"}
+          "/market-data": [("Stored data", "/market-data"), ("Chart", "/chart"), ("Sectors", "/sectors"), ("F&amp;O pulse", "/fno-pulse")]}
+_NAV_PATHS = {"/profile", "/summary", "/", "/stock", "/us", "/paper", "/paper/new", "/paper/overview", "/live", "/live/new", "/live/overview", "/backtests", "/backtests/run", "/backtests/sweep", "/backtests/compare", "/studio/", "/algo", "/gold", "/order-test", "/positions", "/market-data", "/chart", "/sectors", "/fno-pulse", "/signout"}
 _NO_NAV = ("/signin", "/login", "/callback", "/signout", "/offline")
 
 NAV_CSS = """<style id="sitenav-css">
@@ -4583,6 +4583,229 @@ code{font-size:13px}
   $("all").onclick = () => { hidden.clear(); save(); if (data) draw(); };
   $("none").onclick = () => { if (data) data.sectors.forEach(s => hidden.add(s.name)); save(); if (data) draw(); };
   load();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+# ---- F&O pulse (Data › F&O pulse) -----------------------------------------------------------------------------
+# One expiry's option chain read for an option seller: put-call ratio of open interest, max pain (the settlement
+# price at which option buyers would collect least), the biggest put-writer floor and call-writer ceiling, the ATM
+# straddle's implied move, and India VIX's band. Live from Zerodha quotes (OI as Zerodha reports it), kept 60 s.
+PULSE_UNDERLYINGS = {"NIFTY": ("NSE:NIFTY 50", "NFO", 50), "BANKNIFTY": ("NSE:NIFTY BANK", "NFO", 100),
+                     "FINNIFTY": ("NSE:NIFTY FIN SERVICE", "NFO", 50), "SENSEX": ("BSE:SENSEX", "BFO", 100)}
+PULSE_WIDTH = 0.06          # strikes within ±6% of the index
+VIX_BANDS = [(15, "Calm"), (20, "Moderate"), (25, "Elevated"), (float("inf"), "Fear")]
+
+
+def vix_band(v):
+    return None if v is None else next(name for top, name in VIX_BANDS if v < top)
+
+
+def pulse_pcr(rows):
+    """Put-call ratio of open interest over the strikes given; None when no call OI."""
+    ce, pe = sum(r.get("ce_oi") or 0 for r in rows), sum(r.get("pe_oi") or 0 for r in rows)
+    return round(pe / ce, 2) if ce else None
+
+
+def max_pain(rows):
+    """The strike at which, if the index settled there, option buyers would be paid the least in total:
+    sum of CE OI x max(0, K - strike) + PE OI x max(0, strike - K), smallest over the listed strikes K."""
+    best = None
+    for k in (r["strike"] for r in rows):
+        pay = sum((r.get("ce_oi") or 0) * max(0.0, k - r["strike"]) + (r.get("pe_oi") or 0) * max(0.0, r["strike"] - k)
+                  for r in rows)
+        if best is None or pay < best[1]:
+            best = (k, pay)
+    return None if best is None else best[0]
+
+
+def oi_walls(rows, spot, n=3):
+    """Biggest put OI at or below the index (floors) and biggest call OI at or above it (ceilings), largest first."""
+    puts = sorted((r for r in rows if r["strike"] <= spot and r.get("pe_oi")), key=lambda r: -r["pe_oi"])[:n]
+    calls = sorted((r for r in rows if r["strike"] >= spot and r.get("ce_oi")), key=lambda r: -r["ce_oi"])[:n]
+    return ([{"strike": r["strike"], "oi": r["pe_oi"]} for r in puts], [{"strike": r["strike"], "oi": r["ce_oi"]} for r in calls])
+
+
+def atm_straddle(rows, spot):
+    """The strike nearest the index with both prices, its CE + PE premium, and that as ± a range around the index."""
+    both = [r for r in rows if r.get("ce_ltp") and r.get("pe_ltp")]
+    if not both or not spot:
+        return None
+    r = min(both, key=lambda r: abs(r["strike"] - spot))
+    prem = r["ce_ltp"] + r["pe_ltp"]
+    return {"strike": r["strike"], "premium": round(prem, 2), "low": round(spot - prem, 2), "high": round(spot + prem, 2),
+            "pct": round(prem / spot * 100, 2)}
+
+
+def pulse_summary(rows, spot, vix=None):
+    rows = sorted(rows, key=lambda r: r["strike"])
+    floors, ceilings = oi_walls(rows, spot)
+    mp, pcr = max_pain(rows), pulse_pcr(rows)
+    return {"spot": spot, "pcr": pcr, "max_pain": mp, "max_pain_gap": None if mp is None or spot is None else round(mp - spot, 2),
+            "support": floors, "resistance": ceilings, "straddle": atm_straddle(rows, spot),
+            "vix": vix, "vix_band": vix_band(vix), "strikes": rows,
+            "ce_oi": sum(r.get("ce_oi") or 0 for r in rows), "pe_oi": sum(r.get("pe_oi") or 0 for r in rows)}
+
+
+@panel.route("/fno-pulse")
+def fno_pulse_page():
+    return Response(FNO_PULSE_PAGE, mimetype="text/html")
+
+
+@panel.route("/api/fno-pulse")
+def fno_pulse_api():
+    u = (request.args.get("u") or "NIFTY").upper()
+    if u not in PULSE_UNDERLYINGS:
+        return _err("Unknown index")
+    idx_sym, ex, _ = PULSE_UNDERLYINGS[u]
+    try:
+        contracts = _fo_instruments(ex)
+        today = _cdt.now().date().isoformat()
+        expiries = sorted({e for (n, e, _, _) in contracts if n == u and e >= today})
+        if not expiries:
+            raise ChartError(f"Zerodha lists no {u} options.")
+        expiry = request.args.get("expiry") or expiries[0]
+        if expiry not in expiries:
+            return _err("No such expiry")
+        q = _quotes((idx_sym, "NSE:INDIA VIX"))
+        spot = (q.get(idx_sym) or {}).get("last_price")
+        vix = (q.get("NSE:INDIA VIX") or {}).get("last_price")
+        if not spot:
+            raise ChartError(f"No price for {idx_sym} from Zerodha.")
+        lo, hi = spot * (1 - PULSE_WIDTH), spot * (1 + PULSE_WIDTH)
+        picked = {(k, t): f"{ex}:{s}" for (n, e, k, t), s in contracts.items() if n == u and e == expiry and lo <= k <= hi}
+
+        def load():
+            syms, out = sorted(picked.values()), {}
+            for i in range(0, len(syms), 250):            # Zerodha takes up to 500 instruments per quote request
+                try:
+                    out.update(_kite().quote(syms[i:i + 250]))
+                except Exception as e:  # noqa: BLE001
+                    raise ChartError(f"Zerodha: {e}") from e
+            return out
+        quotes = _remember(("pulse", u, expiry, round(spot, -1)), 60, load)
+    except ChartError as e:
+        return _err(e, 503)
+    rows = {}
+    for (k, t), sym in picked.items():
+        qq = quotes.get(sym) or {}
+        r = rows.setdefault(k, {"strike": k})
+        r[t.lower() + "_oi"] = qq.get("oi") or 0
+        r[t.lower() + "_ltp"] = qq.get("last_price")
+    out = pulse_summary(list(rows.values()), spot, vix)
+    return jsonify(dict(out, underlying=u, expiry=expiry, expiries=expiries[:8], time=_cdt.now().isoformat(timespec="seconds")))
+
+
+FNO_PULSE_PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>F&amp;O pulse · Portfolio</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#16181d;--muted:#646b78;--line:#e5e7eb;--up:#087a4c;--down:#c8323a;--accent:#2f6fed;--warn:#a06a1a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b22;--text:#e8eaee;--muted:#8b93a1;--line:#272b35;--up:#34c98a;--down:#f0626a;--accent:#6c9bff;--warn:#e0b34a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h1{font-size:20px;margin:0}
+.muted{color:var(--muted);font-size:13px}
+.chip{font:inherit;font-size:13px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--text);cursor:pointer}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+select{font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.tile .l{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.tile .v{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;margin:2px 0}
+.tile .s{font-size:13px;color:var(--muted)}
+.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}
+.chartbox{height:360px;position:relative;margin-top:10px}
+.err{color:var(--down);margin-top:10px}
+@media (max-width:760px){.tiles{grid-template-columns:1fr 1fr}.chartbox{height:300px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h1>F&amp;O pulse</h1><div class="muted" id="sub">Open interest across the chain</div></div>
+      <div class="row"><span class="row" id="und"></span><select id="exp" aria-label="Expiry"></select></div>
+    </div>
+    <div class="err" id="err"></div>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div class="card" style="margin-top:12px">
+    <div class="row" style="justify-content:space-between"><b>Open interest by strike</b><span class="muted" id="when"></span></div>
+    <div class="chartbox"><canvas id="cv" aria-label="Open interest by strike"></canvas></div>
+    <p class="muted" id="read"></p>
+  </div>
+  <div class="card"><p class="muted" style="margin:0">PCR = put OI ÷ call OI over strikes within ±6% of the index. Max pain = the settlement
+    price at which option buyers would be paid the least. Floors / ceilings = the strikes with the most put / call OI below / above the
+    index. Implied move = ATM call + put premium. Descriptive only, not a forecast. Prices and OI from Zerodha, refreshed every minute
+    while the page is open.</p></div>
+</div>
+<script>
+(function () {
+  const $ = id => document.getElementById(id), css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const n0 = x => x == null ? "–" : Number(x).toLocaleString("en-IN", {maximumFractionDigits: 0});
+  const n2 = x => x == null ? "–" : Number(x).toLocaleString("en-IN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const lakh = x => x == null ? "–" : (x / 1e5).toLocaleString("en-IN", {maximumFractionDigits: 1}) + " L";
+  const UND = ["NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"];
+  let U = "NIFTY", expiry = "", chart = null, timer = null;
+  $("und").innerHTML = UND.map(u => `<button class="chip ${u === U ? "on" : ""}" data-u="${u}">${u}</button>`).join("");
+  $("und").querySelectorAll("button").forEach(b => b.onclick = () => { U = b.dataset.u; expiry = "";
+    $("und").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); load(); });
+  $("exp").onchange = () => { expiry = $("exp").value; load(); };
+  const tile = (l, v, s, cls) => `<div class="tile"><div class="l">${l}</div><div class="v ${cls || ""}">${v}</div><div class="s">${s || ""}</div></div>`;
+  async function load() {
+    $("err").textContent = "";
+    let d;
+    try {
+      const r = await fetch(`/api/fno-pulse?u=${U}` + (expiry ? "&expiry=" + expiry : ""), {cache: "no-store"});
+      d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status);
+    } catch (e) { $("err").textContent = e.message; return; }
+    expiry = d.expiry;
+    $("exp").innerHTML = d.expiries.map(e => `<option ${e === d.expiry ? "selected" : ""}>${e}</option>`).join("");
+    $("sub").textContent = `${U} ${n2(d.spot)} · expiry ${d.expiry}`;
+    $("when").textContent = "as of " + new Date(d.time).toLocaleTimeString("en-IN", {hour: "2-digit", minute: "2-digit", hour12: false});
+    const pcrTxt = d.pcr == null ? "" : d.pcr > 1.2 ? "Put writers heavier" : d.pcr < 0.8 ? "Call writers heavier" : "Balanced";
+    const sup = d.support[0], res = d.resistance[0], st = d.straddle;
+    const vixCls = {Calm: "up", Moderate: "", Elevated: "warn", Fear: "down"}[d.vix_band] || "";
+    $("tiles").innerHTML =
+      tile("PCR (OI)", d.pcr == null ? "–" : d.pcr.toFixed(2), `${pcrTxt} · puts ${lakh(d.pe_oi)} / calls ${lakh(d.ce_oi)}`) +
+      tile("Max pain", n0(d.max_pain), d.max_pain_gap == null ? "" : `${d.max_pain_gap >= 0 ? "+" : ""}${n0(d.max_pain_gap)} pts from the index`) +
+      tile("Implied move", st ? "± " + n0(st.premium) : "–", st ? `${n0(st.low)} – ${n0(st.high)} (±${st.pct}%) · ${n0(st.strike)} straddle` : "") +
+      tile("Floor (put OI)", sup ? n0(sup.strike) : "–", d.support.map(w => `${n0(w.strike)}: ${lakh(w.oi)}`).join(" · "), "up") +
+      tile("Ceiling (call OI)", res ? n0(res.strike) : "–", d.resistance.map(w => `${n0(w.strike)}: ${lakh(w.oi)}`).join(" · "), "down") +
+      tile("India VIX", d.vix == null ? "–" : n2(d.vix), d.vix_band || "", vixCls);
+    $("read").textContent = sup && res ? `Writers are defending ${n0(sup.strike)}–${n0(res.strike)}. A close outside that range forces them to cover, which tends to extend the move.` : "";
+    const S = d.strikes, m = css("--muted");
+    const marks = {id: "marks", afterDatasetsDraw(c) {
+      const {ctx, chartArea: a, scales: {x}} = c, near = v => S.reduce((b, r, i) => Math.abs(r.strike - v) < Math.abs(S[b].strike - v) ? i : b, 0);
+      const line = (v, col, txt, dy) => { if (v == null || !S.length) return; const px = x.getPixelForValue(near(v));
+        ctx.save(); ctx.strokeStyle = col; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+        ctx.fillStyle = col; ctx.font = "11px system-ui"; ctx.fillText(txt, px + 4, a.top + dy); ctx.restore(); };
+      line(d.spot, css("--accent"), "Index", 12); line(d.max_pain, css("--warn"), "Max pain", 26);
+    }};
+    if (chart) chart.destroy();
+    chart = new Chart($("cv"), {type: "bar", plugins: [marks],
+      data: {labels: S.map(r => n0(r.strike)), datasets: [
+        {label: "Call OI", data: S.map(r => r.ce_oi), backgroundColor: css("--down") + "cc"},
+        {label: "Put OI", data: S.map(r => r.pe_oi), backgroundColor: css("--up") + "cc"}]},
+      options: {responsive: true, maintainAspectRatio: false, animation: false, interaction: {mode: "index", intersect: false},
+        plugins: {legend: {labels: {color: m, boxWidth: 12}}, tooltip: {callbacks: {label: c => `${c.dataset.label}: ${lakh(c.raw)}`}}},
+        scales: {x: {ticks: {color: m, maxRotation: 0, autoSkip: true, maxTicksLimit: innerWidth < 600 ? 6 : 14}, grid: {display: false}},
+                 y: {ticks: {color: m, callback: v => lakh(v)}, grid: {color: css("--line")}}}}});
+  }
+  load();
+  timer = setInterval(() => { if (!document.hidden) load(); }, 60000);
 })();
 </script>
 </body>
