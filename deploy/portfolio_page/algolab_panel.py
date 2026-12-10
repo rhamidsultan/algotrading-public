@@ -4477,7 +4477,7 @@ h1{font-size:20px;margin:0}
 .chip{font:inherit;font-size:13px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:none;color:var(--text);cursor:pointer}
 .chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
 select{font:inherit;font-size:13px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
-.chartbox{height:460px;position:relative;margin-top:10px}
+.rotbox{height:460px;position:relative;margin-top:10px}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);font-size:14px}
 th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
@@ -4489,7 +4489,7 @@ td.n{text-align:right}
 .err{color:var(--down);margin-top:10px}
 details summary{cursor:pointer;color:var(--accent)}
 code{font-size:13px}
-@media (max-width:760px){.chartbox{height:360px}}
+@media (max-width:760px){.rotbox{height:380px}}
 </style>
 </head>
 <body>
@@ -4503,7 +4503,7 @@ code{font-size:13px}
         <label class="muted">Tail <input type="range" id="tail" min="1" max="30" value="8" aria-label="Tail length"> <span id="tailN">8</span></label>
       </div>
     </div>
-    <div class="chartbox"><canvas id="cv" aria-label="Rotation map"></canvas></div>
+    <div class="rotbox"><canvas id="cv" aria-label="Rotation map"></canvas></div>
     <div class="err" id="err"></div>
   </div>
   <div class="card">
