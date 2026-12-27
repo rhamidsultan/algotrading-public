@@ -94,3 +94,8 @@ python -m algolab.datacheck                            # review stored data: mis
 **Data review:** before trusting new data for backtests, use the `data-reviewer` agent
 (`.claude/agents/data-reviewer.md`). It runs `algolab/datacheck.py`, separates real market events
 (Muhurat, Budget days, gaps) from data faults, and recommends the fix.
+
+**Checking a change:** `/check-change` runs three independent agents: `functional-reviewer` (business analyst: is the request,
+and then the result, complete?), `test-designer` (test cases from the rules, without seeing the code) and `tester` (writes
+and runs the test scripts, tries to break it). Conditions: `docs/TEST_CONDITIONS.md`; one file per change: `docs/changes/`.
+Use it for every change to what the user sees or what trading does; risk `money` needs all three clean before staging.
