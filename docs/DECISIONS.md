@@ -2,6 +2,7 @@
 
 Dated, newest first. One line each; link the pull request when there is one.
 
+- 2026-12-27 — Dev, test, staging and live for Algo Lab, with staging on the existing (4 GB) server beside live, then functions added one by one (Hamid; pull request "staging-environment"). Staging takes a branch before it is merged, so merging stays the only way to live (Claude, to confirm).
 - 2026-12-08 — expiry_cheap_strangle enabled for LIVE the same day, as an exception to paper-first and before a full order-execution review (Hamid).
 - 2026-12-08 — New strategy expiry_cheap_strangle (expiry day, sell call and put under Rs 20 at 14:45, 3x stop per leg, all settings configurable); paper first, starting today (Hamid; pull request "expiry-cheap-strangle").
 - 2026-12-08 — Payoff charts only on a session's own card, not on Paper/Live › Overview. A Strategies page (Algo Studio › Strategies › Settings) to archive, delete, change a strategy's default settings and pick one default strategy, picked first on every other page (pull request "strategies-page").

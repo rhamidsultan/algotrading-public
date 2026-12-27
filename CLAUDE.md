@@ -43,7 +43,7 @@ This repo is the single source of truth. Read this file and `docs/STATUS.md` bef
   `~/.algo-trading`. Commands: `.venv/bin/python run.py …`.
   The launchers in `deploy/` read the server address and SSH key from `~/.algo-trading/server.env`
   (`deploy/server_login.sh`); never write an address or repo name into the code.
-- **Server** (AWS Lightsail, Ubuntu, 2 GB): engine in `/opt/algolab` (code, `venv`, `data`, `runtime`,
+- **Server** (AWS Lightsail, Ubuntu, 4 GB): engine in `/opt/algolab` (code, `venv`, `data`, `runtime`,
   `config.yaml`, `secrets.yaml`); services `algolab-paper` (paper/live sessions),
   `algolab-collect.timer` (records prices after the close, 15:45 IST), `algolab-margins`,
   `algolab-backtest.path` (backtests asked for on the dashboard, `algolab/backtest_queue.py`).
@@ -55,6 +55,8 @@ This repo is the single source of truth. Read this file and `docs/STATUS.md` bef
   `algotrading` keeps the history before that, and its `ibkr-snapshot` branch (Hamid's US account data, written by a
   scheduled task): never copy that branch or the private history here. Never commit the server's real address:
   placeholders only (`<your-ip-with-dashes>.sslip.io`, `203-0-113-10.sslip.io` in tests).
+- **Staging** (same server, `/opt/algolab-staging`, never trades): Hamid runs `bash deploy/staging.command <branch>` after the close to
+  try a branch before merging it. `docs/ENVIRONMENTS.md` has the four environments and the rules.
 - **Deploy:** Hamid taps **Update now** on the dashboard (Profile › Server version) after merging: the server
   pulls `main` from this repo over https (no key; `deploy/update_source.sh` records it in `/opt/algo-trading/update_repo`,
   `deploy/self_update.sh` run by the `algolab-selfupdate` path unit) and runs `deploy/update_engine.sh`, which swaps

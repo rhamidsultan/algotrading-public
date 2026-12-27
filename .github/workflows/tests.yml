@@ -27,3 +27,57 @@ jobs:
 
       - name: Tests
         run: python -m pytest -q
+
+  staging:
+    # deploy/staging.sh for real on this throwaway machine: systemd's limits, the Zerodha block, the web address,
+    # and a live program that must keep running (docs/ENVIRONMENTS.md)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: A stand-in for live, and the web server
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq caddy >/dev/null
+          printf '203-0-113-10.sslip.io {\n    tls internal\n    reverse_proxy 127.0.0.1:5010\n}\n' | sudo tee /etc/caddy/Caddyfile
+          sudo systemctl restart caddy
+          printf '[Service]\nExecStart=/usr/bin/sleep infinity\n' | sudo tee /etc/systemd/system/trader-app.service
+          sudo mkdir -p /opt/trader && echo 'KITE_API_KEY=not-a-key' | sudo tee /opt/trader/.env >/dev/null
+          sudo systemctl daemon-reload && sudo systemctl start trader-app
+
+      - name: Staging refuses while its user could read live's key
+        run: |
+          if sudo FORCE=1 STAGING_REPO="https://github.com/$GITHUB_REPOSITORY" bash -s -- deploy "$BRANCH" < deploy/staging.sh; then exit 1; fi
+          sudo chmod 600 /opt/trader/.env
+
+      - name: Put this branch on staging
+        run: |
+          sudo FORCE=1 STAGING_REPO="https://github.com/$GITHUB_REPOSITORY" bash -s -- deploy "$BRANCH" < deploy/staging.sh > out.txt || { sed '/Sign in:/d' out.txt; exit 1; }
+          sed '/Sign in:/d' out.txt
+          grep -q "Staging cannot reach Zerodha; the server itself still can." out.txt
+          grep -q "none was restarted" out.txt
+
+      - name: The running programs carry the limits
+        run: |
+          for s in web paper studio; do
+            systemctl is-active "algolab-staging-$s"
+            [ "$(systemctl is-enabled "algolab-staging-$s" || true)" = disabled ]
+            systemctl show "algolab-staging-$s" -p IPAddressDeny | grep -q '0.0.0.0/0'
+            systemctl show "algolab-staging-$s" -p User | grep -qx 'User=algolab-staging'
+            systemctl show "algolab-staging-$s" -p Slice | grep -qx 'Slice=algolab-staging.slice'
+          done
+          grep -q '^staging.203-0-113-10.sslip.io {' /etc/caddy/Caddyfile
+          systemctl is-active caddy trader-app
+
+      - name: Off and on again
+        run: |
+          sudo bash -s -- stop < deploy/staging.sh
+          if systemctl is-active algolab-staging-web; then exit 1; fi
+          sudo FORCE=1 bash -s -- start < deploy/staging.sh
+          systemctl is-active trader-app

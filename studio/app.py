@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import time
 from pathlib import Path
 
 from flask import Flask, jsonify, redirect, request, send_from_directory
+from markupsafe import escape
 
 from . import analysis, data, results, share
 
@@ -75,6 +77,20 @@ def create_app(auth=None) -> Flask:
             return (jsonify(error=msg), 403) if api else (msg, 403)
         request.me = me
         return None
+
+    @app.after_request
+    def environment_badge(resp):
+        """STAGING on the pages of a copy that is not live (ALGOLAB_ENV, docs/ENVIRONMENTS.md)."""
+        env = os.environ.get("ALGOLAB_ENV", "").strip().upper()
+        if env not in ("", "LIVE") and resp.mimetype == "text/html" and resp.status_code not in (204, 304):
+            resp.direct_passthrough = False
+            badge = ('<div style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;'
+                     'pointer-events:none;background:#b45309;color:#fff;font:700 11px/1.5 system-ui,sans-serif;'
+                     f'padding:1px 10px;border-radius:8px 8px 0 0">{escape(env)} · no real orders</div>')
+            html = resp.get_data(as_text=True)
+            out, n = re.subn(r"(<body[^>]*>)", lambda m: m.group(1) + badge, html, count=1)
+            resp.set_data(out if n else html + badge)        # short error pages have no <body>
+        return resp
 
     @app.after_request
     def no_cache(resp):

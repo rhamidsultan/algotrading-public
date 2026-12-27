@@ -4,6 +4,16 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
+## Staging beside live (27 Dec 2026, pull request "staging-environment")
+
+- `docs/ENVIRONMENTS.md`: dev (branch) → test (GitHub) → staging → live. `bash deploy/staging.command <branch>` on the Mac
+  puts any branch on staging, before it is merged; merging and Update now stay the way to live.
+- Staging is a second copy on the same (4 GB) server: `/opt/algolab-staging`, own user, services `algolab-staging-*`,
+  ports 5110 / 8120, `https://staging.<live address>/`, simulated prices and demo holdings. No Zerodha: no key, refused
+  in code (`ALGOLAB_ENV`), and blocked by systemd, which each deploy proves before starting anything.
+- **Not on the server yet:** the first `staging.command` sets it up. CI job `staging` runs the script on a real systemd
+  machine. Checked by the functional-reviewer, test-designer and tester agents (`docs/changes/staging-environment.md`). Next: stored real prices on staging, read-only, for backtests.
+
 ## New strategy: expiry_cheap_strangle, paper only (8 Dec 2026, pull request "expiry-cheap-strangle")
 
 - Expiry days only (nearest listed expiry = today). At 14:45 IST sells the OTM call and put priced just under Rs 20

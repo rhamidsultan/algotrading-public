@@ -664,7 +664,7 @@ def attach(P) -> None:
         if is_owner(name):
             if not hmac.compare_digest(cur.encode(), owner_password().encode()):
                 return jsonify(error="The current password is not right."), 400
-            cfg_path = Path(P.__file__).resolve().parent / "config.json"
+            cfg_path = (Path(P.__file__).resolve().parent / "config.json").resolve()    # staging: a link to its state folder
             try:
                 cfg = json.loads(cfg_path.read_text())
                 cfg["dashboard_password"] = new

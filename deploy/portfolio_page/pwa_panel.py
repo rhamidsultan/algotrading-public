@@ -216,12 +216,15 @@ def attach(P) -> None:
         """Records made before several logins existed belong to the owner."""
         return rec.get("user") or P.owner_name()
 
+    env = os.environ.get("ALGOLAB_ENV", "").strip().upper()
+    APP_NAME = "Portfolio" if env in ("", "LIVE") else env      # the name under the icon: STAGING, never mistaken for live
+
     # ---- install as an app ---------------------------------------------------------------------
     @panel.route("/manifest.webmanifest")
     def manifest():
         prof = P.load_profile()
         start = prof.get("start_page", "/") if prof.get("start_page") in P.START_PAGES else "/"
-        m = {"name": "Portfolio", "short_name": "Portfolio", "id": "/", "start_url": start, "scope": "/",
+        m = {"name": APP_NAME, "short_name": APP_NAME, "id": "/", "start_url": start, "scope": "/",
              "display": "standalone", "background_color": "#0f1115", "theme_color": "#2f6fed",
              "description": "Portfolio, paper and live trading, backtests",
              "icons": [{"src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
@@ -252,7 +255,7 @@ def attach(P) -> None:
             '<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">'
             '<meta name="apple-mobile-web-app-capable" content="yes">'
             '<meta name="mobile-web-app-capable" content="yes">'
-            '<meta name="apple-mobile-web-app-title" content="Portfolio">'
+            '<meta name="apple-mobile-web-app-title" content="' + APP_NAME + '">'
             '<meta name="apple-mobile-web-app-status-bar-style" content="default">'
             '<meta name="theme-color" content="#2f6fed">'
             '<script>if("serviceWorker" in navigator&&location.protocol==="https:")'
