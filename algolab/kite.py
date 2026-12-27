@@ -47,6 +47,9 @@ def _read_env_file(path: Path) -> dict:
 
 
 def load_secrets() -> dict:
+    env = os.environ.get("ALGOLAB_ENV", "").strip().lower()
+    if env not in ("", "live"):       # every Zerodha login, price and order starts here (docs/ENVIRONMENTS.md)
+        raise KiteError(f"This is the {env} copy of Algo Lab: Zerodha is switched off. Use simulated prices.")
     key, secret = os.environ.get("KITE_API_KEY"), os.environ.get("KITE_API_SECRET")
     path = ROOT / "secrets.yaml"
     if path.exists():

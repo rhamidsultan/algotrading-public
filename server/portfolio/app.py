@@ -41,6 +41,11 @@ TOKEN_PATH = BASE / "token.json"
 CONFIG_PATH = BASE / "config.json"
 SECRET_PATH = BASE / ".secret_key"
 
+# Which environment this copy is: unset or "live" = the real dashboard; anything else (staging, test) never signs in to
+# Zerodha, shows demo holdings and says so on every page (docs/ENVIRONMENTS.md)
+ENV_NAME = os.environ.get("ALGOLAB_ENV", "").strip().lower()
+NOT_LIVE = ENV_NAME not in ("", "live")
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # tradebook uploads
 lock = threading.Lock()
@@ -1084,6 +1089,17 @@ def require_signin():
     return redirect(url_for("signin", next=nxt))
 
 
+@app.after_request
+def environment_badge(resp):
+    """STAGING on every page of a copy that is not live."""
+    if NOT_LIVE and resp.mimetype == "text/html" and not resp.is_streamed:
+        badge = ('<div style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;'
+                 'background:#b45309;color:#fff;font:700 11px/1.5 system-ui,sans-serif;padding:1px 10px;'
+                 f'border-radius:8px 8px 0 0">{escape(ENV_NAME.upper())} · no real orders</div>')
+        resp.set_data(re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + badge, resp.get_data(as_text=True), count=1))
+    return resp
+
+
 @app.route("/signin", methods=["GET", "POST"])
 def signin():
     error = None
@@ -1469,7 +1485,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--demo", action="store_true", help="run with fake data")
     args = p.parse_args()
-    DEMO = args.demo
+    DEMO = args.demo or NOT_LIVE
 
     if CONFIG_PATH.exists():
         CFG = json.loads(CONFIG_PATH.read_text())
@@ -1483,6 +1499,8 @@ def main():
         if os.environ.get(env_key):
             CFG[cfg_key] = os.environ[env_key]
     TOKEN_PATH = BASE / CFG.get("token_file", "token.json")
+    if NOT_LIVE and (any(CFG.get(k) and "PASTE" not in CFG[k] for k in ("api_key", "api_secret")) or TOKEN_PATH.exists()):
+        raise SystemExit(f"This is the {ENV_NAME} copy: it must not hold a Zerodha key or login. Remove it from this folder.")
 
     if not DEMO and (not CFG.get("dashboard_user") or CFG.get("dashboard_password", "change-me") == "change-me"):
         raise SystemExit("Set dashboard_user and dashboard_password in config.json (anything but 'change-me').")

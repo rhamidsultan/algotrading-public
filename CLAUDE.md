@@ -55,6 +55,8 @@ This repo is the single source of truth. Read this file and `docs/STATUS.md` bef
   `algotrading` keeps the history before that, and its `ibkr-snapshot` branch (Hamid's US account data, written by a
   scheduled task): never copy that branch or the private history here. Never commit the server's real address:
   placeholders only (`<your-ip-with-dashes>.sslip.io`, `203-0-113-10.sslip.io` in tests).
+- **Staging** (same server, `/opt/algolab-staging`, never trades): Hamid runs `bash deploy/staging.command <branch>` after the close to
+  try a branch before merging it. `docs/ENVIRONMENTS.md` has the four environments and the rules.
 - **Deploy:** Hamid taps **Update now** on the dashboard (Profile › Server version) after merging: the server
   pulls `main` from this repo over https (no key; `deploy/update_source.sh` records it in `/opt/algo-trading/update_repo`,
   `deploy/self_update.sh` run by the `algolab-selfupdate` path unit) and runs `deploy/update_engine.sh`, which swaps
