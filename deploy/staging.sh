@@ -78,6 +78,7 @@ prove_fence() {   # a program run with the same limits must not reach Zerodha (w
     *) echo "   (the test connection could not be made: error $rc)"; return 1 ;;
   esac
   echo "    Staging cannot reach Zerodha; the server itself still can."
+  return 0                         # proven, also when the Mac is gone and the line above has no reader
 }
 
 all_off() { systemctl disable -q --now $SERVICES 2>/dev/null; }

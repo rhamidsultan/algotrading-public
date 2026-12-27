@@ -39,6 +39,7 @@ key and the code's refusal still held. Fixed in the next commit; the scripts are
 | Going back kept the newer packages; a failed first version could be "put back" | analyst | packages per version; a version that never worked is forgotten |
 | Error pages without STAGING; same app name as live on the phone | both | marked; the app is called STAGING |
 | Password and alert settings could not be saved on staging | analyst | saved in staging's own folder |
+| (second round) A connection lost early switched a good version off | analyst | it finishes |
 | No first-time steps in the guide | analyst | added |
 
 **Check by hand on staging, after the close:** T28 (tell the two apps apart on the iPhone), T7 and T13 (live keeps its prices

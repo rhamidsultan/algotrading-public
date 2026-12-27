@@ -126,11 +126,10 @@ def test_a_staging_dashboard_with_a_zerodha_key_does_not_start(tmp_path, monkeyp
 
 def test_error_pages_say_staging_too(monkeypatch):
     mod = _app(monkeypatch, "staging")
-    with mod.app.test_client() as c:
-        with c.session_transaction() as s:
-            s["user"] = "a"
-        r = c.get("/no-such-page")
-    assert r.status_code == 404 and "STAGING · no real orders" in r.get_data(as_text=True)
+    from werkzeug.exceptions import NotFound
+    with mod.app.test_request_context("/no-such-page"):
+        page = mod.environment_badge(mod.app.make_response(NotFound().get_response())).get_data(as_text=True)
+    assert "<body" not in page and page.count("STAGING · no real orders") == 1
 
 
 def test_nothing_runs_when_a_start_cannot_prove_the_block():

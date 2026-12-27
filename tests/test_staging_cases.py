@@ -449,6 +449,18 @@ def test_T16b_the_mac_goes_away_while_a_bad_branch_starts(srv):
     assert srv.commit() == old != bad, "the broken version stays on staging"
 
 
+def test_T16c_the_mac_goes_away_early_and_a_good_branch_still_arrives(srv):
+    """Without a reader every message fails; that must not be taken for a block that could not be proven."""
+    srv.branch()
+    assert srv.run("deploy", "main").returncode == 0
+    new = srv.branch()
+    p = srv.popen("deploy", "main", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    p.stdout.readline()
+    p.stdout.close()                                       # the connection is lost before the proof
+    p.wait(timeout=40)
+    assert srv.commit() == new and srv.procs() == ALL and srv.live_untouched()
+
+
 def _wait(path, seconds=15):
     end = time.time() + seconds
     while not path.exists():
