@@ -29,6 +29,8 @@ panel = Blueprint("order_test", __name__)
 
 
 def _kite():
+    if os.environ.get("ALGOLAB_ENV", "").strip().lower() not in ("", "live"):
+        return None, "Zerodha is switched off on this copy (not live)."       # docs/ENVIRONMENTS.md
     try:
         cfg = json.loads((BASE / "config.json").read_text())
     except (OSError, ValueError):

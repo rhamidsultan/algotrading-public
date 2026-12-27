@@ -12,7 +12,7 @@ Newest information first within each section.
   ports 5110 / 8120, `https://staging.<live address>/`, simulated prices and demo holdings. No Zerodha: no key, refused
   in code (`ALGOLAB_ENV`), and blocked by systemd, which each deploy proves before starting anything.
 - **Not on the server yet:** the first `staging.command` sets it up. CI job `staging` runs the script on a real systemd
-  machine. Next: stored real prices on staging, read-only, for backtests.
+  machine. Checked by the functional-reviewer, test-designer and tester agents (`docs/changes/staging-environment.md`). Next: stored real prices on staging, read-only, for backtests.
 
 ## New strategy: expiry_cheap_strangle, paper only (8 Dec 2026, pull request "expiry-cheap-strangle")
 

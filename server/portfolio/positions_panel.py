@@ -137,6 +137,8 @@ def _max_units(sym):
 # ---- Zerodha ----------------------------------------------------------------------------------
 def _kite():
     """A Kite client from the dashboard's own login (config.json + token file), or (None, why)."""
+    if os.environ.get("ALGOLAB_ENV", "").strip().lower() not in ("", "live"):
+        return None, "Zerodha is switched off on this copy (not live)."       # docs/ENVIRONMENTS.md
     try:
         cfg = json.loads((BASE / "config.json").read_text())
     except (OSError, ValueError):

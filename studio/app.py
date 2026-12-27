@@ -82,12 +82,14 @@ def create_app(auth=None) -> Flask:
     def environment_badge(resp):
         """STAGING on the pages of a copy that is not live (ALGOLAB_ENV, docs/ENVIRONMENTS.md)."""
         env = os.environ.get("ALGOLAB_ENV", "").strip().upper()
-        if env not in ("", "LIVE") and resp.mimetype == "text/html" and resp.status_code == 200:
+        if env not in ("", "LIVE") and resp.mimetype == "text/html" and resp.status_code not in (204, 304):
             resp.direct_passthrough = False
             badge = ('<div style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;'
                      'pointer-events:none;background:#b45309;color:#fff;font:700 11px/1.5 system-ui,sans-serif;'
                      f'padding:1px 10px;border-radius:8px 8px 0 0">{escape(env)} · no real orders</div>')
-            resp.set_data(re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + badge, resp.get_data(as_text=True), count=1))
+            html = resp.get_data(as_text=True)
+            out, n = re.subn(r"(<body[^>]*>)", lambda m: m.group(1) + badge, html, count=1)
+            resp.set_data(out if n else html + badge)        # short error pages have no <body>
         return resp
 
     @app.after_request

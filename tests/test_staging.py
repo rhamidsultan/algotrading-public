@@ -29,7 +29,7 @@ def _run(tmp_path, *args, now="60900", mem=4000, **env):
     return r, (tmp_path / "changed").exists() or (tmp_path / "staging").exists()
 
 
-@pytest.mark.parametrize("now,refused", [("10900", True), ("51540", True), ("10859", False), ("51541", False), ("61200", False)])
+@pytest.mark.parametrize("now,refused", [("10845", True), ("51540", True), ("10844", False), ("51541", False), ("61200", False)])
 def test_a_deploy_refuses_market_hours(tmp_path, now, refused):
     r, changed = _run(tmp_path, "deploy", "main", now=now)
     assert r.returncode == 1 and not changed
@@ -63,7 +63,7 @@ def test_it_never_stops_or_restarts_a_live_service():
             assert "$SERVICES" in line or '"$s"' in line, line
     services = re.search(r'^SERVICES="([^"]+)"', SCRIPT, re.M).group(1).split()
     assert all(s.startswith("algolab-staging-") for s in services)
-    assert "for s in $SERVICES; do systemctl enable" in SCRIPT
+    assert "systemctl enable" not in SCRIPT      # off after a server restart, until the block is proven again
 
 
 def test_zerodha_is_off_unless_live(monkeypatch):
@@ -122,3 +122,18 @@ def test_a_staging_dashboard_with_a_zerodha_key_does_not_start(tmp_path, monkeyp
     (tmp_path / "token.json").write_text("{}")
     with pytest.raises(SystemExit, match="must not hold a Zerodha key"):
         mod.main()
+
+
+def test_error_pages_say_staging_too(monkeypatch):
+    mod = _app(monkeypatch, "staging")
+    with mod.app.test_client() as c:
+        with c.session_transaction() as s:
+            s["user"] = "a"
+        r = c.get("/no-such-page")
+    assert r.status_code == 404 and "STAGING · no real orders" in r.get_data(as_text=True)
+
+
+def test_nothing_runs_when_a_start_cannot_prove_the_block():
+    start = SCRIPT[SCRIPT.index("    start)"):]
+    assert re.search(r"prove_fence \|\| \{ all_off; die", start)
+    assert "$SERVICES" in SCRIPT[SCRIPT.index("all_off() {"):].splitlines()[0]

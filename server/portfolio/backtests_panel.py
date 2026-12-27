@@ -189,6 +189,8 @@ INTERVAL_DAYS = {"minute": 60, "3minute": 100, "5minute": 100, "10minute": 100, 
 
 def _server_kite():
     """A Kite client on the dashboard's own login of today, or (None, reason)."""
+    if os.environ.get("ALGOLAB_ENV", "").strip().lower() not in ("", "live"):
+        return None, "Zerodha is switched off on this copy (not live)."       # docs/ENVIRONMENTS.md
     try:
         cfg = json.loads((BASE / "config.json").read_text())
     except (OSError, ValueError):

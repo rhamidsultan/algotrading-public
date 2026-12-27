@@ -3265,6 +3265,7 @@ def api_alert_channels():
             return jsonify(error="Telegram: tap Find my chat id after sending your bot a message."), 400
     cfg["email"], cfg["telegram"] = e, t
     try:
+        path = path.resolve()                      # staging: a link to its state folder
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
         os.chmod(tmp, 0o600)

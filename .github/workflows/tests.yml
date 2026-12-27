@@ -67,6 +67,7 @@ jobs:
         run: |
           for s in web paper studio; do
             systemctl is-active "algolab-staging-$s"
+            [ "$(systemctl is-enabled "algolab-staging-$s" || true)" = disabled ]
             systemctl show "algolab-staging-$s" -p IPAddressDeny | grep -q '0.0.0.0/0'
             systemctl show "algolab-staging-$s" -p User | grep -qx 'User=algolab-staging'
             systemctl show "algolab-staging-$s" -p Slice | grep -qx 'Slice=algolab-staging.slice'

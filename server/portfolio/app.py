@@ -1092,11 +1092,14 @@ def require_signin():
 @app.after_request
 def environment_badge(resp):
     """STAGING on every page of a copy that is not live."""
-    if NOT_LIVE and resp.mimetype == "text/html" and not resp.is_streamed:
+    if NOT_LIVE and resp.mimetype == "text/html" and resp.status_code not in (204, 304):
         badge = ('<div style="position:fixed;bottom:0;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;'
                  'background:#b45309;color:#fff;font:700 11px/1.5 system-ui,sans-serif;padding:1px 10px;'
                  f'border-radius:8px 8px 0 0">{escape(ENV_NAME.upper())} · no real orders</div>')
-        resp.set_data(re.sub(r"(<body[^>]*>)", lambda m: m.group(1) + badge, resp.get_data(as_text=True), count=1))
+        resp.direct_passthrough = False
+        html = resp.get_data(as_text=True)
+        out, n = re.subn(r"(<body[^>]*>)", lambda m: m.group(1) + badge, html, count=1)
+        resp.set_data(out if n else html + badge)            # short error pages have no <body>
     return resp
 
 

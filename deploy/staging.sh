@@ -12,6 +12,7 @@
 #   3. systemd blocks its programs from every address except this server itself. Proven on every deploy, before start.
 # Live is never edited, stopped or restarted. The one shared file is the web server's (one block of our own at its
 # end, checked before use); reloading it does not stop the dashboard. Staging gets a small, capped share of the server.
+# After a server restart staging stays off until `start` or the next deploy.
 # If the new branch does not work, the previous staging version is put back (first time: staging is left off).
 set -uo pipefail
 
@@ -36,8 +37,8 @@ checks() {
   case "$ROOT" in /opt/algolab|/opt/trader|/opt/algo-trading|/|"") die "Staging must have its own folder." ;; esac
   # the first set-up and every deploy install packages: keep that away from trading
   local t; t="$(TZ=Asia/Kolkata date +%u%H%M)"
-  if [ "${FORCE:-0}" != 1 ] && [ "${t:0:1}" -le 5 ] && [ "${t:1}" -ge 0900 ] && [ "${t:1}" -le 1540 ]; then
-    die "The market is open (weekdays 9:00-15:40 IST). Run this after the close. Nothing was changed."
+  if [ "${FORCE:-0}" != 1 ] && [ "${t:0:1}" -le 5 ] && [ "${t:1}" -ge 0845 ] && [ "${t:1}" -le 1540 ]; then
+    die "The market is open or about to open (weekdays 8:45-15:40 IST). Run this after the close. Nothing was changed."
   fi
   local mem disk
   mem="$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)"
@@ -71,9 +72,15 @@ prove_fence() {   # a program run with the same limits must not reach Zerodha (w
   while read -r line; do props+=(-p "$line"); done < <(fence)
   systemd-run --quiet --wait --collect "${props[@]}" /usr/bin/true || { echo "   (the limits could not be applied on this server)"; return 1; }
   systemd-run --quiet --wait --collect "${props[@]}" /usr/bin/curl -s -o /dev/null --max-time 8 "$BROKER"; rc=$?
-  [ "$rc" -ne 0 ] || { echo "   (a staging program reached Zerodha)"; return 1; }
+  case "$rc" in
+    7|28) ;;                       # curl ran and could not connect: the only answers that prove the block
+    0) echo "   (a staging program reached Zerodha)"; return 1 ;;
+    *) echo "   (the test connection could not be made: error $rc)"; return 1 ;;
+  esac
   echo "    Staging cannot reach Zerodha; the server itself still can."
 }
+
+all_off() { systemctl disable -q --now $SERVICES 2>/dev/null; }
 
 unit() {   # unit <name> <description> <folder> <memory> <command> [Environment=... lines]
   { printf '[Unit]\nDescription=%s\nAfter=network.target\n\n[Service]\n' "$2"
@@ -99,7 +106,7 @@ CPUQuota=50%
 CPUWeight=20
 IOWeight=20
 UNIT
-  local py="$ROOT/venv/bin/python"
+  local py="$ROOT/current/venv/bin/python"
   unit algolab-staging-web "Algo Lab STAGING: dashboard" "$ROOT/current/web" 450M "$py app.py --demo"
   unit algolab-staging-paper "Algo Lab STAGING: paper engine (simulated prices)" "$ROOT/current/engine" 550M "$py run.py paper-service"
   unit algolab-staging-studio "Algo Lab STAGING: Studio" "$ROOT/current/engine" 300M "$py -m studio" \
@@ -107,12 +114,12 @@ UNIT
   systemctl daemon-reload
 }
 
-build() {   # build <commit>: a new release folder, everything that must last linked to state/
+build() {   # build <commit> <python environment>: a new release folder, everything that must last linked to state/
   local rel="$ROOT/releases/$1" src="$ROOT/src" f
   rm -rf "$rel.new"; mkdir -p "$rel.new/engine" "$rel.new/web/templates"
   for f in algolab studio run.py config.yaml; do cp -a "$src/$f" "$rel.new/engine/" || return 1; done
   # live's alert settings (email, Telegram) are never used here
-  "$ROOT/venv/bin/python" - "$rel.new/engine/config.yaml" <<'PY' || return 1
+  "$2/bin/python" - "$rel.new/engine/config.yaml" <<'PY' || return 1
 import sys, yaml
 p = sys.argv[1]
 c = yaml.safe_load(open(p, encoding="utf-8")) or {}
@@ -122,6 +129,7 @@ PY
   cp -a "$src"/server/portfolio/*.py "$src"/server/portfolio/*.json "$src"/deploy/portfolio_page/{algolab,pwa,users}_panel.py "$rel.new/web/" || return 1
   cp -a "$src"/server/portfolio/templates/. "$rel.new/web/templates/" || return 1
   cp -an "$src"/data/. "$ROOT/state/data/" 2>/dev/null || true       # the small sample set, first time only
+  ln -s "$2" "$rel.new/venv"          # going back brings the older version's own packages back too
   ln -s "$ROOT/state/runtime" "$rel.new/engine/runtime"
   ln -s "$ROOT/state/data" "$rel.new/engine/data"
   ln -s "$ROOT/state/web-data" "$rel.new/web/data"
@@ -133,10 +141,12 @@ PY
 
 point_to() { ln -sfn "$1" "$ROOT/current.new" && mv -fT "$ROOT/current.new" "$ROOT/current"; }
 
-restart_all() {
+restart_all() {   # never enabled at boot: after a server restart staging stays off until a start proves the block again
   local s
-  for s in $SERVICES; do systemctl enable -q "$s"; systemctl restart "$s"; done
+  for s in $SERVICES; do systemctl disable -q "$s" 2>/dev/null; systemctl restart "$s"; done
 }
+
+pids() { local s; for s in $SERVICES; do systemctl is-active --quiet "$s" && systemctl show -p MainPID --value "$s" || echo "$s is not running"; done; }
 
 healthy() {   # sign in as a browser would and open the main pages
   local _ out=""
@@ -165,7 +175,11 @@ PY
     [ "$out" = ok ] && break
   done
   [ "$out" = ok ] || { echo "   ($out)"; return 1; }
-  systemctl is-active --quiet algolab-staging-paper || { echo "   (the paper engine is not running)"; return 1; }
+  local was; was="$(pids)"         # a program can load for a few seconds and then fail: watch all three for a while
+  for _ in $(seq 1 10); do
+    sleep 1
+    [ "$(pids)" = "$was" ] && ! echo "$was" | grep -q "not running" || { echo "   (a staging program stopped after starting)"; return 1; }
+  done
 }
 
 web_address() {   # https://staging.<live address>: its own name, so the two sign-ins never mix
@@ -214,7 +228,7 @@ PY
 }
 
 deploy() {
-  local branch="${1:-main}" repo commit prev="" before pw fail=""
+  local branch="${1:-main}" repo commit prev="" before venv fail=""
   echo "$branch" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._/-]*$' || die "'$branch' is not a branch name."
   checks
   repo="${STAGING_REPO:-$(cat "$SELF/update_repo" 2>/dev/null | tr -d ' \r\n')}"
@@ -224,9 +238,8 @@ deploy() {
   say "Staging's own user and folders"
   id "$U" >/dev/null 2>&1 || useradd --system --home-dir "$ROOT/home" --shell /usr/sbin/nologin "$U" || die "Could not make the user $U."
   mkdir -p "$ROOT/releases" "$ROOT/home" "$ROOT/state"/{runtime,data,web-data/backtests}
-  [ -x "$ROOT/venv/bin/python" ] || { rm -rf "$ROOT/venv"; mkdir -p "$ROOT/venv"; }
-  mkdir -p "$ROOT/src"
-  chown "$U:$U" "$ROOT/home" "$ROOT/src" "$ROOT/venv"; chmod 755 "$ROOT"
+  mkdir -p "$ROOT/src" "$ROOT/venvs"
+  chown "$U:$U" "$ROOT/home" "$ROOT/src" "$ROOT/venvs"; chmod 755 "$ROOT"
   local f
   for f in /opt/trader/.env /opt/trader/config.json /opt/algolab/secrets.yaml; do
     [ -e "$f" ] && as_user test -r "$f" && die "Staging's user can read $f. Fix that first: sudo chmod 600 $f"
@@ -241,9 +254,15 @@ deploy() {
     || die "This branch is older than staging: it does not know ALGOLAB_ENV. Bring it up to date with main first."
 
   say "Python packages (a few minutes the first time)"
-  [ -x "$ROOT/venv/bin/python" ] || as_user python3 -m venv "$ROOT/venv" || die "Could not make the Python environment."
-  as_user nice -n 15 "$ROOT/venv/bin/pip" install -q --no-cache-dir -r "$ROOT/src/requirements-server.txt" \
-    -r "$ROOT/src/server/portfolio/requirements.txt" cryptography || die "Could not install the Python packages."
+  # one environment per list of packages, so an older version never runs with a newer branch's packages
+  venv="$ROOT/venvs/$(cat "$ROOT/src/requirements-server.txt" "$ROOT/src/server/portfolio/requirements.txt" | sha256sum | cut -c1-12)"
+  if [ ! -f "$venv/ready" ]; then
+    as_user rm -rf "$venv"
+    as_user python3 -m venv "$venv" || die "Could not make the Python environment. Staging is as it was."
+    as_user nice -n 15 "$venv/bin/pip" install -q --no-cache-dir --disable-pip-version-check -r "$ROOT/src/requirements-server.txt" \
+      -r "$ROOT/src/server/portfolio/requirements.txt" cryptography || die "Could not install the Python packages. Staging is as it was."
+    as_user touch "$venv/ready"
+  fi
 
   if [ ! -f "$ROOT/state/config.json" ]; then
     (umask 077; python3 - "$ROOT/src/server/portfolio/config.example.json" "$ROOT/state/config.json" "$WEB_PORT" <<'PY'
@@ -261,12 +280,12 @@ PY
   say "Installing it beside the current staging version"
   [ -L "$ROOT/current" ] && prev="$(readlink "$ROOT/current")"
   # the same commit again: keep the running folder in place until the new one is complete
-  build "$commit" || die "Could not build the release. Staging is as it was."
+  build "$commit" "$venv" || die "Could not build the release. Staging is as it was."
   write_units
 
   say "Proving staging cannot reach Zerodha"
   if ! prove_fence; then
-    systemctl disable -q --now $SERVICES 2>/dev/null
+    all_off
     die "The block could not be proven, so staging stays off. Live was not touched."
   fi
 
@@ -281,7 +300,8 @@ PY
       point_to "$prev"; restart_all
       healthy && echo "   Staging runs its previous version." || echo "   The previous version does not answer either; staging needs a look."
     else
-      systemctl disable -q --now $SERVICES 2>/dev/null
+      all_off
+      [ -n "$prev" ] || rm -f "$ROOT/current"          # it never worked: nothing to go back to or to start
       echo "!! $branch does not work on staging; staging is switched off."
     fi
     [ "$before" = "$(live_pids)" ] && echo "   Live was not touched."
@@ -293,19 +313,24 @@ PY
   ls -1dt "$ROOT"/releases/*/ 2>/dev/null | tail -n +4 | while read -r f; do
     [ "$(readlink -f "$f")" = "$(readlink -f "$ROOT/current")" ] || rm -rf "$f"
   done
+  for f in "$ROOT"/venvs/*/; do                       # and only the packages those releases use
+    readlink "$ROOT"/releases/*/venv | grep -qxF "${f%/}" || rm -rf "$f"
+  done
 
   echo
   echo "Staging runs $branch ($(echo "$commit" | cut -c1-7))."
   [ -f "$ROOT/address" ] && echo "  Open:      https://$(cat "$ROOT/address")/   (the certificate can take a minute the first time)"
-  pw="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dashboard_password"])' "$ROOT/state/config.json")"
-  echo "  Sign in:   admin / $pw"
+  echo "  Sign in:   $(sign_in)"
   if [ "$before" = "$(live_pids)" ]; then echo "  Live:      same programs running as before; none was restarted."
   else echo "!! A live program restarted meanwhile. Before: $(echo $before)  Now: $(echo $(live_pids))"; fi
 }
 
+sign_in() { python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(c["dashboard_user"], "/", c["dashboard_password"])' "$ROOT/state/config.json"; }
+
 status() {
   [ -L "$ROOT/current" ] || { echo "Staging is not set up yet."; return 0; }
   echo "Branch:  $(cat "$ROOT/branch" 2>/dev/null) ($(basename "$(readlink "$ROOT/current")" | cut -c1-7))"
+  echo "Sign in: $(sign_in)"
   echo "Address: https://$(cat "$ROOT/address" 2>/dev/null || echo '(none)')/"
   local s
   for s in $SERVICES; do echo "$s: $(systemctl is-active "$s")"; done
@@ -314,12 +339,17 @@ status() {
 
 main() {
   [ "$(id -u)" = 0 ] || die "Run with sudo."
+  trap '' HUP PIPE                 # the Mac may go away half-way: finish, or put the previous version back
+  if [ "${1:-}" != status ]; then
+    exec 9>"$ROOT.lock" || die "Could not write $ROOT.lock."
+    flock -n 9 || die "Another staging command is still running. Wait for it, then try again."
+  fi
   case "${1:-}" in
     deploy) deploy "${2:-main}" ;;
     status) status ;;
     stop)   systemctl disable -q --now $SERVICES && echo "Staging is off. Live was not touched." ;;
     start)  [ -L "$ROOT/current" ] || die "Staging is not set up yet."
-            checks; prove_fence || die "Staging stays off."
+            checks; prove_fence || { all_off; die "The block could not be proven, so staging is off. Live was not touched."; }
             restart_all; healthy && status ;;
     *) die "Use: deploy <branch> | status | stop | start" ;;
   esac
