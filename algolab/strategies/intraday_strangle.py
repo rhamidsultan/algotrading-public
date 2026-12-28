@@ -10,7 +10,11 @@ days, which the filters try to sit out.
              `trail_to_cost`, once one leg has stopped out the other leg's stop moves to its sold
              price (the day can then only lose the first stop).
   Re-entry   a stopped leg is sold again, at the same strike, if its price falls back to the first
-             sold price before `last_entry_time` (`reentries` times per leg a day).
+             sold price before `last_entry_time` (`reentries` times per leg a day). With
+             `reentry_drop_pct` above 0 it is sold again when its price has fallen that % below the highest
+             price it touched since the stop was hit, instead: sold 100, stopped at 170, high 200, 20% ->
+             sold again at 160; a new high of 220 first moves that to 176. The new stop is `leg_stop_pct` %
+             above the new sold price.
   Day limits `day_stop` / `day_target` in Rs close everything for the day (0 = off).
   Exit       everything at `exit_time`.
 """
@@ -41,7 +45,9 @@ class IntradayStrangle(Strategy):
         "offset": Param(0, "Call at ATM + this, put at ATM - this (0 = straddle)", min=0),
         "leg_stop_pct": Param(30.0, "Stop per leg, % above its sold price", min=1.0),
         "trail_to_cost": Param(True, "After one leg stops, move the other leg's stop to its sold price"),
-        "reentries": Param(1, "Re-entries per leg a day (when its price returns to the sold price)", min=0),
+        "reentries": Param(1, "Re-entries per leg a day", min=0),
+        "reentry_drop_pct": Param(0.0, "Re-enter when the price is this % below its high since the stop was hit "
+                                       "(0 = back at the first sold price)", min=0.0, max=95.0),
         "day_stop": Param(0.0, "Close for the day at this loss in Rs (0 = off)", min=0.0),
         "day_target": Param(0.0, "Close for the day at this profit in Rs (0 = off)", min=0.0),
         **filter_params(vix_min=10.0, vix_max=25.0, vix_spike=10.0, gap=0.6, ivrv=0.0),
@@ -71,7 +77,7 @@ class IntradayStrangle(Strategy):
                "levels": {f"{r} sold": leg["strike"] for r, leg in legs.items()},
                "note": "; ".join(f"{r} {leg['strike']} sold {leg['sold']:.2f}, stop {leg['stop']:.2f}"
                                  f"{(' (closed in Kite)' if leg.get('manual') else ' (closed by Stop)' if leg.get('stopped') else ' (out)') if not leg['open'] else ''}"
-                                 for r, leg in legs.items())}
+                                 f"{self._reentry_note(ctx, leg)}" for r, leg in legs.items())}
         if self.p.day_stop > 0:
             out["stop"] = -self.p.day_stop
         if self.p.day_target > 0:
@@ -90,6 +96,27 @@ class IntradayStrangle(Strategy):
 
     def _contract(self, ctx, leg, right):
         return ctx.option(date.fromisoformat(self.day["expiry"]), leg["strike"], right)
+
+    def _reentry_level(self, leg) -> float:
+        """The price a stopped leg is sold again at (or below)."""
+        if self.p.reentry_drop_pct > 0:
+            return leg["high"] * (1 - self.p.reentry_drop_pct / 100)
+        return leg["first"]
+
+    def _reentry_note(self, ctx, leg) -> str:
+        p = self.p
+        if (leg["open"] or p.reentry_drop_pct <= 0 or not leg.get("high") or self.day.get("closed")
+                or leg["reentries"] >= p.reentries or ctx.now.time() >= parse_time(p.last_entry_time)):
+            return ""
+        return f", re-entry at {self._reentry_level(leg):.2f} (high {leg['high']:.2f})"
+
+    def _stopped_out(self, ctx, right: str, leg: dict, price: float) -> None:
+        """The leg's stop was hit: out, and its high for the re-entry starts here."""
+        leg["open"] = False
+        leg["high"] = max(leg["stop"], price)
+        if self.p.reentry_drop_pct > 0 and leg["reentries"] < self.p.reentries:
+            ctx.log(f"{right} re-entry at {self._reentry_level(leg):.2f}: {self.p.reentry_drop_pct:g}% below its high "
+                    f"since the stop ({leg['high']:.2f}), moves up with a new high")
 
     def on_bar(self, ctx) -> None:
         self.regime.observe(ctx)
@@ -115,17 +142,21 @@ class IntradayStrangle(Strategy):
         for right, leg in legs.items():
             c = self._contract(ctx, leg, right)
             px = ctx.price(c)
+            if not leg["open"]:      # the high since its stop was hit (a leg stopped before this was kept: from its stop)
+                leg["high"] = max(leg.get("high") or leg["stop"], px)
             if leg["open"] and px >= leg["stop"]:
                 ctx.close(c, f"Leg stop {right} at {px:.2f}")
-                leg["open"] = False
+                self._stopped_out(ctx, right, leg, px)
                 if p.trail_to_cost:
                     for other_r, other in legs.items():
                         if other_r != right and other["open"] and other["stop"] > other["sold"]:
                             other["stop"] = other["sold"]
                             ctx.log(f"{other_r} stop moved to its sold price {other['sold']:.2f}")
             elif (not leg["open"] and leg["reentries"] < p.reentries and t < parse_time(p.last_entry_time)
-                  and px <= leg["first"]):
-                f = ctx.sell(c, p.lots, f"Re-entry {right}", d["group"])
+                  and px <= self._reentry_level(leg)):
+                why = (f"Re-entry {right}: {p.reentry_drop_pct:g}% below its high {leg['high']:.2f}"
+                       if p.reentry_drop_pct > 0 else f"Re-entry {right}")
+                f = ctx.sell(c, p.lots, why, d["group"])
                 leg.update(open=True, sold=f.price, stop=f.price * (1 + p.leg_stop_pct / 100),
                            reentries=leg["reentries"] + 1)
 
@@ -139,8 +170,8 @@ class IntradayStrangle(Strategy):
         leg = d.get("legs", {}).get(right)
         if leg is None or leg.get("strike") != contract.strike or not leg.get("open"):
             return
-        leg["open"] = False
         ctx.log(f"Leg stop {right}: bought at {price:.2f} by its SL order at Zerodha")
+        self._stopped_out(ctx, right, leg, price)
         if self.p.trail_to_cost:
             for other_r, other in d["legs"].items():
                 if other_r != right and other["open"] and other["stop"] > other["sold"]:
