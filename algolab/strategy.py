@@ -67,7 +67,8 @@ class Strategy:
 
     def leg_levels(self, ctx) -> dict:
         """Each open leg's own exit levels, for the card, the log and the P&L chart: {contract label: {"sl": price,
-        "target": price}} (either may be missing). The default: none (the session still shows its risk-rule stops
+        "target": price}} (either may be missing). "sl_order" beside "sl": live, the SL order at Zerodha is moved to
+        this instead (a trail that moves with each tick, sent in steps). The default: none (the session still shows its risk-rule stops
         and, live, the protective stop at Zerodha)."""
         return {}
 

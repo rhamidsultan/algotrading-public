@@ -4,6 +4,18 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
+## intraday_strangle: SL counted from the lowest price since the entry (28 Dec 2026, pull request "straddle-sl-from-low")
+
+- New setting `trail_from_low` (off by default). On: each leg's SL is `leg_stop_pct` above the lowest price since it was
+  sold or sold again; it moves down with each new low, never up. 70%: sold 100 -> SL 170; low 80 -> 136; low 50 -> 85.
+  With trail-to-cost on too, the lower of the two holds.
+- Live: the engine checks the exact SL at each update. The SL order at Zerodha is moved only once the SL is Rs 5
+  below it (setting `sl_order_step`, 5 by default), so it can sit up to that much above the exact SL. At most 20 changes per order (`FOLLOW_MAX`): once
+  its SL has come down about 20 steps (Rs 100 at 5), the order stays there (one alert) and the engine's SL still applies. `leg_levels` may give `sl_order` beside `sl` for this.
+  The activity log shows a trailing SL once per step.
+- With re-entry at the first sold price (`reentry_drop_pct` 0), a leg stopped below that price must first go above it.
+- Not yet backtested on real prices, and not yet seen live.
+
 ## intraday_strangle: re-entry % below the high since the stop (28 Dec 2026, pull request "straddle-reentry-from-high")
 
 - New setting `reentry_drop_pct` (0 = off, as before: re-entry when the price is back at the first sold price). Above 0,

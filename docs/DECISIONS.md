@@ -126,3 +126,4 @@ Dated, newest first. One line each; link the pull request when there is one.
 - 2026-11-30 — SL orders at Zerodha for the other live strategies: spreads with a whole-position stop get an estimated SL per sold leg (may exit early); straddle_trend_switch's trailing stop on bought legs goes to Zerodha as a SL SELL (Hamid).
 - 2026-12-07 — Days of 1-second bars kept on the server: any number (no 30-day cap); only the free-disk check stays (Hamid).
 - 2026-12-28 — Intraday straddle / strangle: a stopped leg re-enters a set % below its high since the stop, not at the original sold price; its new SL is the leg stop % from the re-entry price (Hamid).
+- 2026-12-28 — Intraday straddle / strangle: the leg SL % counts from the lowest price since the entry or re-entry, once the price goes below it and its order at Zerodha is changed only every Rs 5, a setting (Hamid).
