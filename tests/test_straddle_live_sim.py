@@ -236,3 +236,65 @@ def test_the_page_refuses_values_outside_the_limits(tmp_path, monkeypatch):
     assert saved["trail_from_low"] is True and saved["sl_order_step"] == 5 and saved["reentry_drop_pct"] == 20
     for step, drop in (("0", "20"), ("-3", "20"), ("5", "150"), ("5", "-1")):
         assert edit(step, drop).status_code == 400
+
+
+def _late(tmp_path, ce_bar, pe_bar):
+    """One 1-minute bar with these option candles after a flat morning at 100; NIFTY goes low, then high in it."""
+    import pandas as pd
+
+    from algolab import engine, option_candles as oc
+    from algolab.config import load_config
+    from algolab.feeds import HistoricalFeed
+    from algolab.strategies.intraday_strangle import IntradayStrangle
+    from test_minute_high_low import DAY, _store
+
+    def day(bar):
+        m = {f"{h:02d}:{k:02d}": (100.,) * 4 for h in (9, 10) for k in range(60) if (h, k) >= (9, 16)}
+        m.update({t: (bar[3],) * 4 for t in m if t > "10:22"})
+        m["10:22"] = bar
+        return m
+    store = _store(tmp_path, day(ce_bar))
+    oc.save(oc.path("NIFTY", DAY, 25350, "PE", tmp_path / "options_1min"), pd.DataFrame(
+        [{"time": pd.Timestamp(f"{DAY} {t}"), "open": o, "high": h, "low": lo, "close": c, "volume": 650, "oi": 1}
+         for t, (o, h, lo, c) in day(pe_bar).items()]))
+    df = pd.DataFrame({"open": 25350., "high": 25350., "low": 25350., "close": 25350., "vix": 15.},
+                      index=pd.date_range(f"{DAY} 09:16", f"{DAY} 10:59", freq="1min"))
+    df.loc[pd.Timestamp(f"{DAY} 10:23")] = [25350., 25380., 25340., 25350., 15.]
+    s = IntradayStrangle(leg_stop_pct=70, entry_time="10:00", trail_from_low=True, reentries=0, vix_min=0, vix_max=100,
+                         events="ignore", gap_pct=0, trail_to_cost=True, vix_spike_pct=0)
+    cfg = load_config()
+    b = engine.make_broker(cfg)
+    engine.run(HistoricalFeed(df, cfg, store, real_only=True), s, b, [])
+    return {f.contract[-2:]: f.price for f in b.fills if f.side == "BUY"}
+
+
+def test_a_stop_moved_to_cost_under_the_price_does_not_fill_at_cost(tmp_path):
+    out = _late(tmp_path, (120., 124., 115., 122.), (120., 175., 110., 160.))          # PE out at its high: CE to 100, at 115+
+    assert out["CE"] >= 115
+
+
+def test_a_gap_over_the_stop_at_the_open_fills_at_the_open(tmp_path):
+    out = _late(tmp_path, (180., 185., 178., 180.), (90., 95., 85., 90.))
+    assert out["CE"] >= 180
+
+
+def test_the_reserve_never_holds_back_a_stop_that_rises():
+    from test_sl_orders import NOW, _setup
+    k, b, c, alerts, logs = _setup()
+    b.set_leg_sl(c, 34.0, NOW)
+    b._follow_n[c.label] = 16
+    b.set_leg_sl(c, 33.0, NOW)
+    assert k.sent("SL")[0]["trigger"] == pytest.approx(34.0)                             # a small move down waits
+    b.set_leg_sl(c, 35.0, NOW)
+    assert k.sent("SL")[0]["trigger"] == pytest.approx(35.0)
+
+
+def test_only_zerodhas_own_limit_ends_the_changes():
+    from test_sl_orders import NOW, _setup
+    k, b, c, alerts, logs = _setup()
+
+    def refuse(**kw):
+        raise Exception("Order modification rejected: price exceeds the circuit limit")
+    k.modify_order = refuse
+    b.set_leg_sl(c, 34.0, NOW)
+    assert b._follow_n.get(c.label, 0) < b.FOLLOW_MAX and b._follow_fail[c.label] == 1

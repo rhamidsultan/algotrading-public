@@ -1360,7 +1360,7 @@ class LiveBroker(PaperBroker):
             return
         first = label not in self.sl_level
         if (not first and cur and self._follow_n.get(label, 0) >= self.FOLLOW_MAX - self.FOLLOW_KEEP
-                and abs(trig - cur) < 0.1 * cur):
+                and 0.9 * cur < trig < cur):                 # downward only: a stop that rises is always sent
             if ("sl keep", label, oid) not in self._told:
                 self._told.add(("sl keep", label, oid))
                 self.log(f"{label}: SL order {oid} was changed {self._follow_n[label]} times; from here only for moves of "
@@ -1389,7 +1389,7 @@ class LiveBroker(PaperBroker):
             self.kite.modify_order(variety="regular", order_id=oid, trigger_price=trig, price=limit)
         except Exception as e:  # noqa: BLE001 - the engine's own stop still works; say so once per level
             said = str(e).lower()
-            if "modif" in said and any(w in said for w in ("maximum", "exceed", "limit")):
+            if "maximum allowed" in said and "modification" in said:
                 self._follow_n[label] = self.FOLLOW_MAX           # Zerodha takes no more changes to this order
             self._follow_fail[label] = fails + 1
             if ("sl fail", label, oid) not in self._told:         # once until it works again

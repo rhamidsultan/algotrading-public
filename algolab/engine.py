@@ -408,7 +408,9 @@ class Stepper:
         if not resting:
             self.strategy.on_bar(ctx)
             if not getattr(feed, "bar_closed", True) and hasattr(self.strategy, "leg_levels"):
-                ctx.sl_before = self.strategy.leg_levels(ctx) or {}
+                held = {c.label: c for c in broker.positions}      # only stops the price is still below: one moved
+                ctx.sl_before = {k: v for k, v in (self.strategy.leg_levels(ctx) or {}).items()      # onto the price
+                                 if k in held and v.get("sl") and ctx.price(held[k]) < v["sl"]}      # is not a crossing
         self.prev_spot = feed.spot
         if not getattr(feed, "bar_closed", True):
             return  # a moment inside the bar: strategies act on it, the equity curve does not

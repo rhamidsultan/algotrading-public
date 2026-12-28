@@ -11,7 +11,7 @@ Newest information first within each section.
   With trail-to-cost on too, the lower of the two holds.
 - Live: the engine checks the exact SL at each update. The SL order at Zerodha is moved only once the SL is Rs 5
   below it (setting `sl_order_step`, 5 by default), so it can sit up to that much above the exact SL. At most 20 changes per order (`FOLLOW_MAX`): after
-  15 only moves of 10% or more are sent, after 20 none (one alert); the engine's SL still applies. This holds for every live
+  15 a move down is sent only if it is 10% or more, after 20 none (one alert); the engine's SL still applies. This holds for every live
   session's sold legs. Refused changes no longer use up the count (tried again after 10, 20, 40, then 60 s), and the count
   is kept over a restart.
 - With this or the re-entry % on, a leg is left alone while Zerodha gives no quote for it (the engine's model price never
