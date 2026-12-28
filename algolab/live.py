@@ -212,6 +212,7 @@ class LiveBroker(PaperBroker):
         self._held_odd: set = set()                # symbols whose Zerodha position did not fit at the last retry
         self._follow_at: dict[str, float] = {}
         self._follow_n: dict[str, int] = {}
+        self._follow_fail: dict[str, int] = {}     # label -> failed moves in a row (each waits longer; not counted)
         self.orders_today = {"date": "", "n": 0}
         self.reconciled = False
         self.reconciled_on = ""                    # the day reconcile() last passed: a new day checks everything again
@@ -259,6 +260,7 @@ class LiveBroker(PaperBroker):
                      "synced": dict(list(self.synced.items())[-200:]), "empty_sync_at": self._empty_sync_at,
                      "exit_edits": self.exit_edits, "sl_level": self.sl_level,
                      "long_stop": self.long_stop, "long_pending": self.long_pending,
+                     "follow_n": self._follow_n, "follow_oid": self._follow_oid,
                      "released": self.released, "working": self.working, "contracts": {k: c.to_dict() for k, c in self.contracts.items()}}
         return d
 
@@ -270,6 +272,8 @@ class LiveBroker(PaperBroker):
         self.sl_level = {k: float(v) for k, v in (live.get("sl_level") or {}).items()}
         self.long_stop = {k: dict(v) for k, v in (live.get("long_stop") or {}).items()}
         self.long_pending = dict(live.get("long_pending") or {})
+        self._follow_n = {k: int(v) for k, v in (live.get("follow_n") or {}).items()}
+        self._follow_oid = dict(live.get("follow_oid") or {})
         self.released = {k: float(v) for k, v in (live.get("released") or {}).items()}
         self.protect_day = dict(live.get("protect_day") or {})
         self.renew = set(live.get("renew") or [])
@@ -1282,6 +1286,7 @@ class LiveBroker(PaperBroker):
 
     FOLLOW_EVERY = 5.0      # seconds between moves of one stop at Zerodha
     FOLLOW_MAX = 20         # moves per stop order (Zerodha limits changes to one order)
+    FOLLOW_KEEP = 5         # set_leg_sl: the last ones are kept for moves of 10% or more (a stop moved to cost, a long trail)
 
     def follow_stop(self, contract, level: float, now=None) -> None:
         """Orders & stops: a sold leg's stop (trailing) tighter than its protective stop at Zerodha moves that order's
@@ -1340,8 +1345,11 @@ class LiveBroker(PaperBroker):
         if self._follow_oid.get(label) != oid:           # a new stop order: its own count of changes
             self._follow_oid[label] = oid
             self._follow_n[label] = 0
+            self._follow_fail.pop(label, None)
         clock = _time.time()
-        if clock - self._follow_at.get(label, 0.0) < self.FOLLOW_EVERY:
+        fails = self._follow_fail.get(label, 0)          # after a refusal: 10, 20, 40, then 60 s
+        if clock - self._follow_at.get(label, 0.0) < (min(60.0, self.FOLLOW_EVERY * 2 ** min(fails, 4)) if fails
+                                                      else self.FOLLOW_EVERY):
             return
         if self._follow_n.get(label, 0) >= self.FOLLOW_MAX:
             if ("sl max", label, oid) not in self._told:
@@ -1350,8 +1358,15 @@ class LiveBroker(PaperBroker):
                             f"{self.FOLLOW_MAX} times (Zerodha's limit); it stays at {cur:.2f}. The engine's SL "
                             f"{trig:.2f} still applies.")
             return
-        self._follow_at[label] = clock
         first = label not in self.sl_level
+        if (not first and cur and self._follow_n.get(label, 0) >= self.FOLLOW_MAX - self.FOLLOW_KEEP
+                and 0.9 * cur < trig < cur):                 # downward only: a stop that rises is always sent
+            if ("sl keep", label, oid) not in self._told:
+                self._told.add(("sl keep", label, oid))
+                self.log(f"{label}: SL order {oid} was changed {self._follow_n[label]} times; from here only for moves of "
+                         f"10% or more (Zerodha limits changes). The engine's SL still applies")
+            return
+        self._follow_at[label] = clock
         if self.s.mode != "live":
             self.protect_level[label], self.sl_level[label] = trig, trig
             self.log(f"SHADOW (not sent): SL order for {label} at trigger {trig:.2f}")
@@ -1373,13 +1388,18 @@ class LiveBroker(PaperBroker):
         try:
             self.kite.modify_order(variety="regular", order_id=oid, trigger_price=trig, price=limit)
         except Exception as e:  # noqa: BLE001 - the engine's own stop still works; say so once per level
-            self._follow_n[label] = self._follow_n.get(label, 0) + 1
-            if ("sl fail", label, trig) not in self._told:
-                self._told.add(("sl fail", label, trig))
+            said = str(e).lower()
+            if "maximum allowed" in said and "modification" in said:
+                self._follow_n[label] = self.FOLLOW_MAX           # Zerodha takes no more changes to this order
+            self._follow_fail[label] = fails + 1
+            if ("sl fail", label, oid) not in self._told:         # once until it works again
+                self._told.add(("sl fail", label, oid))
                 self.notify("Algo Lab: SL at Zerodha not moved", f"{label}: {e}. It stays at "
                             f"{cur:.2f}; the engine's SL {trig:.2f} still applies.")
             return
         self._follow_n[label] = self._follow_n.get(label, 0) + 1
+        self._follow_fail.pop(label, None)
+        self._told.discard(("sl fail", label, oid))
         self.protect_level[label], self.sl_level[label] = trig, trig
         if first:
             msg = f"{label}: SL order {oid} at Zerodha, trigger {trig:.2f} (limit {limit:.2f})"

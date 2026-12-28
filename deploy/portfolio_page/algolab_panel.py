@@ -964,6 +964,10 @@ def api_start():
         except (TypeError, ValueError):
             return jsonify(error=f"'{p['label']}' needs a {p['type']} value."), 400
     for p in strat["params"]:
+        if p.get("strict") and p["key"] in params:
+            lo, hi, v = p.get("min"), p.get("max"), params[p["key"]]
+            if not ((lo is None or v >= lo) and (hi is None or v <= hi)):
+                return jsonify(error=f"'{p['label']}' must be " + (f"{lo:g} or more" if hi is None else f"{lo:g} to {hi:g}") + "."), 400
         if p.get("choices") and p["key"] in params and params[p["key"]] not in p["choices"]:
             return jsonify(error=f"'{p['label']}' must be one of {', '.join(map(str, p['choices']))}."), 400
     params, risk = _split_risk(params)

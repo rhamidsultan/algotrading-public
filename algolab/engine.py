@@ -17,6 +17,7 @@ class Context:
     """What a strategy sees and can do on each bar."""
 
     def __init__(self, feed, broker: PaperBroker, logs: list, strategy=None):
+        self.sl_before: dict = {}       # leg_levels after the moment before (inside a bar), see _stop_fill
         self.feed, self.broker, self.logs = feed, broker, logs
         self.strategy = strategy
         self._why_cache = (None, None)
@@ -122,6 +123,10 @@ class Context:
     def price(self, contract: Contract) -> float:
         return self.feed.quote(contract).last
 
+    def real_price(self, contract: Contract) -> bool:
+        """False when a live feed (Zerodha) has no quote for the contract now and gives a model price instead."""
+        return not getattr(self.feed, "live_prices", False) or self.feed.quote(contract).source == "market"
+
     def fill_price(self, contract: Contract, side: str) -> float:
         """The price an order would fill at now: best bid/ask when known, else last price less slippage."""
         return self.broker.fill_price(side, self.feed.quote(contract))
@@ -202,12 +207,16 @@ class Context:
         if levels is None:
             return q
         try:
-            sl = ((levels(self) or {}).get(contract.label) or {}).get("sl")
+            lv = (levels(self) or {}).get(contract.label) or {}
+            sl = lv.get("sl")
         except Exception:  # noqa: BLE001 - a level that cannot be read leaves the fill as it was
             return q
         if not sl or q.last is None or q.last != q.last:
             return q
         op = feed.bar_open_price(contract)
+        if ("sl_order" in lv and getattr(feed, "bar_point", "") != "open"
+                and (self.sl_before.get(contract.label) or {}).get("sl") == sl):
+            op = None       # a trailing stop set inside this bar, after its open: the price crossed it since, no gap
         if side == "BUY" and q.last >= sl:                  # a short's stop above: bought back at the stop or the gap
             px = min(max(sl, op if op is not None else sl), q.last)
         elif side == "SELL" and q.last <= sl:               # a long's stop below
@@ -398,6 +407,10 @@ class Stepper:
         resting = self.risk.check(ctx) if self.risk is not None else False   # Orders & stops (algolab/risk.py)
         if not resting:
             self.strategy.on_bar(ctx)
+            if not getattr(feed, "bar_closed", True) and hasattr(self.strategy, "leg_levels"):
+                held = {c.label: c for c in broker.positions}      # only stops the price is still below: one moved
+                ctx.sl_before = {k: v for k, v in (self.strategy.leg_levels(ctx) or {}).items()      # onto the price
+                                 if k in held and v.get("sl") and ctx.price(held[k]) < v["sl"]}      # is not a crossing
         self.prev_spot = feed.spot
         if not getattr(feed, "bar_closed", True):
             return  # a moment inside the bar: strategies act on it, the equity curve does not

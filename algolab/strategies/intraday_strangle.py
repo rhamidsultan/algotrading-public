@@ -8,7 +8,11 @@ days, which the filters try to sit out.
              put at ATM - `offset` (0 = straddle) on the nearest expiry at least `min_dte` days away.
   Leg stops  each leg is bought back if it rises `leg_stop_pct` % above its sold price. With
              `trail_to_cost`, once one leg has stopped out the other leg's stop moves to its sold
-             price (the day can then only lose the first stop).
+             price (the day can then only lose the first stop). With `trail_from_low` the stop is
+             `leg_stop_pct` % above the lowest price since the leg was sold (or sold again), so it moves
+             down with each new low and never up: sold 100, stop 170; low 80 -> stop 136. The stop is
+             exact here; its order at Zerodha is changed only once the stop is `sl_order_step` Rs below it
+             (changes to one order are limited there).
   Re-entry   a stopped leg is sold again, at the same strike, if its price falls back to the first
              sold price before `last_entry_time` (`reentries` times per leg a day). With
              `reentry_drop_pct` above 0 it is sold again when its price has fallen that % below the highest
@@ -35,7 +39,7 @@ class IntradayStrangle(Strategy):
                    "overnight.")
     live_ready = True
     # Orders & stops set to "framework": the strategy's own stops, switched off (algolab/risk.py)
-    STOP_OFF = {"leg_stop_pct": 1e6, "trail_to_cost": False, "day_stop": 0.0, "day_target": 0.0}
+    STOP_OFF = {"leg_stop_pct": 1e6, "trail_from_low": False, "trail_to_cost": False, "day_stop": 0.0, "day_target": 0.0}
     PARAMS = {
         "lots": Param(1, "Lots per leg", min=1),
         "entry_time": Param("09:20", "Entry time (IST, HH:MM)"),
@@ -44,10 +48,12 @@ class IntradayStrangle(Strategy):
         "min_dte": Param(0, "Nearest expiry at least this many days away (1 = skip expiry day)", min=0),
         "offset": Param(0, "Call at ATM + this, put at ATM - this (0 = straddle)", min=0),
         "leg_stop_pct": Param(30.0, "Stop per leg, % above its sold price", min=1.0),
+        "trail_from_low": Param(False, "Count the stop from the lowest price since the leg was sold (trails down)"),
+        "sl_order_step": Param(5.0, "Live: with that trail, change the SL order at Zerodha only every this many Rs", min=0.5, strict=True),
         "trail_to_cost": Param(True, "After one leg stops, move the other leg's stop to its sold price"),
         "reentries": Param(1, "Re-entries per leg a day", min=0),
         "reentry_drop_pct": Param(0.0, "Re-enter when the price is this % below its high since the stop was hit "
-                                       "(0 = back at the first sold price)", min=0.0, max=95.0),
+                                       "(0 = back at the first sold price)", min=0.0, max=95.0, strict=True),
         "day_stop": Param(0.0, "Close for the day at this loss in Rs (0 = off)", min=0.0),
         "day_target": Param(0.0, "Close for the day at this profit in Rs (0 = off)", min=0.0),
         **filter_params(vix_min=10.0, vix_max=25.0, vix_spike=10.0, gap=0.6, ivrv=0.0),
@@ -76,6 +82,7 @@ class IntradayStrangle(Strategy):
         out = {"pnl": ctx.net_realized - d["start_realized"] + ctx.unrealized,
                "levels": {f"{r} sold": leg["strike"] for r, leg in legs.items()},
                "note": "; ".join(f"{r} {leg['strike']} sold {leg['sold']:.2f}, stop {leg['stop']:.2f}"
+                                 f"{self._low_note(leg)}"
                                  f"{(' (closed in Kite)' if leg.get('manual') else ' (closed by Stop)' if leg.get('stopped') else ' (out)') if not leg['open'] else ''}"
                                  f"{self._reentry_note(ctx, leg)}" for r, leg in legs.items())}
         if self.p.day_stop > 0:
@@ -97,11 +104,42 @@ class IntradayStrangle(Strategy):
     def _contract(self, ctx, leg, right):
         return ctx.option(date.fromisoformat(self.day["expiry"]), leg["strike"], right)
 
+    def _trail(self, leg: dict, px: float) -> None:
+        """The leg's lowest price since it was sold (always kept) and, with trail_from_low, its stop above that low."""
+        if not px > 0:           # no price (or a zero one) never moves a stop
+            return
+        leg["low"] = min(leg.get("low") or leg["sold"], px)
+        if self.p.trail_from_low:
+            leg["order"] = leg.get("order") or leg["stop"]      # where its order at Zerodha starts
+            leg["stop"] = min(leg["stop"], leg["low"] * (1 + self.p.leg_stop_pct / 100))
+            self._step_order(leg)
+
+    def _step_order(self, leg: dict) -> None:
+        order = leg.get("order")
+        if not order or leg["stop"] <= order - max(0.5, self.p.sl_order_step) + 1e-6:
+            leg["order"] = leg["stop"]
+
+    def _to_cost(self, ctx, legs: dict, stopped: str) -> None:
+        """trail_to_cost: one leg stopped out, the other's stop moves to its sold price (if it is not lower already)."""
+        for r, other in legs.items():
+            if r != stopped and other["open"] and other["stop"] > other["sold"]:
+                other["stop"] = other["sold"]
+                self._step_order(other)
+                ctx.log(f"{r} stop moved to its sold price {other['sold']:.2f}")
+
+    def _reentry_due(self, leg, px: float) -> bool:
+        if self.p.trail_from_low and self.p.reentry_drop_pct <= 0 and leg["high"] <= leg["first"]:
+            return False         # stopped below its first sold price: it must go above it before it can come back to it
+        return px <= self._reentry_level(leg)
+
     def _reentry_level(self, leg) -> float:
         """The price a stopped leg is sold again at (or below)."""
         if self.p.reentry_drop_pct > 0:
             return leg["high"] * (1 - self.p.reentry_drop_pct / 100)
         return leg["first"]
+
+    def _low_note(self, leg) -> str:
+        return f" (low {leg['low']:.2f})" if self.p.trail_from_low and leg["open"] and leg.get("low") else ""
 
     def _reentry_note(self, ctx, leg) -> str:
         p = self.p
@@ -142,22 +180,24 @@ class IntradayStrangle(Strategy):
         for right, leg in legs.items():
             c = self._contract(ctx, leg, right)
             px = ctx.price(c)
+            if (p.trail_from_low or p.reentry_drop_pct > 0) and (
+                    px <= 0 or not getattr(ctx, "real_price", lambda c: True)(c)):
+                continue         # Zerodha gave no quote: a model price never sets a low / high, a stop or a re-entry
             if not leg["open"]:      # the high since its stop was hit (a leg stopped before this was kept: from its stop)
                 leg["high"] = max(leg.get("high") or leg["stop"], px)
+            else:
+                self._trail(leg, px)
             if leg["open"] and px >= leg["stop"]:
                 ctx.close(c, f"Leg stop {right} at {px:.2f}")
                 self._stopped_out(ctx, right, leg, px)
                 if p.trail_to_cost:
-                    for other_r, other in legs.items():
-                        if other_r != right and other["open"] and other["stop"] > other["sold"]:
-                            other["stop"] = other["sold"]
-                            ctx.log(f"{other_r} stop moved to its sold price {other['sold']:.2f}")
+                    self._to_cost(ctx, legs, right)
             elif (not leg["open"] and leg["reentries"] < p.reentries and t < parse_time(p.last_entry_time)
-                  and px <= self._reentry_level(leg)):
+                  and self._reentry_due(leg, px)):
                 why = (f"Re-entry {right}: {p.reentry_drop_pct:g}% below its high {leg['high']:.2f}"
                        if p.reentry_drop_pct > 0 else f"Re-entry {right}")
                 f = ctx.sell(c, p.lots, why, d["group"])
-                leg.update(open=True, sold=f.price, stop=f.price * (1 + p.leg_stop_pct / 100),
+                leg.update(open=True, sold=f.price, stop=f.price * (1 + p.leg_stop_pct / 100), low=f.price, order=None,
                            reentries=leg["reentries"] + 1)
 
     def on_stop_filled(self, ctx, contract, qty, price) -> None:
@@ -173,10 +213,7 @@ class IntradayStrangle(Strategy):
         ctx.log(f"Leg stop {right}: bought at {price:.2f} by its SL order at Zerodha")
         self._stopped_out(ctx, right, leg, price)
         if self.p.trail_to_cost:
-            for other_r, other in d["legs"].items():
-                if other_r != right and other["open"] and other["stop"] > other["sold"]:
-                    other["stop"] = other["sold"]
-                    ctx.log(f"{other_r} stop moved to its sold price {other['sold']:.2f}")
+            self._to_cost(ctx, d["legs"], right)
 
     def leg_levels(self, ctx) -> dict:
         d = self.day or {}
@@ -185,6 +222,8 @@ class IntradayStrangle(Strategy):
             leg = (d.get("legs") or {}).get(c.right)
             if leg and leg.get("open") and leg.get("strike") == c.strike and leg.get("stop"):
                 out[c.label] = {"sl": round(float(leg["stop"]), 2)}
+                if self.p.trail_from_low:      # what its SL order at Zerodha is moved to (in steps)
+                    out[c.label]["sl_order"] = round(float(leg.get("order") or leg["stop"]), 2)
         return out
 
     def on_squared_off(self, ctx, contract, qty, reason) -> None:
@@ -229,7 +268,7 @@ class IntradayStrangle(Strategy):
         legs = {}
         entry = ctx.open_legs([(ctx.option(expiry, k, right), "SELL", p.lots, "Entry", group) for right, k in strikes.items()])
         for (right, k), f in zip(strikes.items(), entry):      # both legs together: a live session sends both orders at once
-            legs[right] = {"strike": k, "first": f.price, "sold": f.price, "open": True, "reentries": 0,
+            legs[right] = {"strike": k, "first": f.price, "sold": f.price, "low": f.price, "open": True, "reentries": 0,
                            "stop": f.price * (1 + p.leg_stop_pct / 100)}
         self.day = {"date": today, "expiry": expiry.isoformat(), "group": group, "legs": legs,
                     "start_realized": start}

@@ -4,6 +4,24 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
+## intraday_strangle: SL counted from the lowest price since the entry (28 Dec 2026, pull request "straddle-sl-from-low")
+
+- New setting `trail_from_low` (off by default). On: each leg's SL is `leg_stop_pct` above the lowest price since it was
+  sold or sold again; it moves down with each new low, never up. 70%: sold 100 -> SL 170; low 80 -> 136; low 50 -> 85.
+  With trail-to-cost on too, the lower of the two holds.
+- Live: the engine checks the exact SL at each update. The SL order at Zerodha is moved only once the SL is Rs 5
+  below it (setting `sl_order_step`, 5 by default), so it can sit up to that much above the exact SL. At most 20 changes per order (`FOLLOW_MAX`): after
+  15 a move down is sent only if it is 10% or more, after 20 none (one alert); the engine's SL still applies. This holds for every live
+  session's sold legs. Refused changes no longer use up the count (tried again after 10, 20, 40, then 60 s), and the count
+  is kept over a restart.
+- With this or the re-entry % on, a leg is left alone while Zerodha gives no quote for it (the engine's model price never
+  sets a low, a high, a stop or a re-entry); its SL order at Zerodha still protects it.
+- Backtests: a trailed SL set inside a 1-minute bar fills at the SL, not at the bar's open.
+- Reviewed by a separate reviewer agent; its scenarios are `tests/test_straddle_live_sim.py` (simulated Zerodha). `leg_levels` may give `sl_order` beside `sl` for this.
+  The activity log shows a trailing SL once per step.
+- With re-entry at the first sold price (`reentry_drop_pct` 0), a leg stopped below that price must first go above it.
+- Not yet backtested on real prices, and not yet seen live.
+
 ## intraday_strangle: re-entry % below the high since the stop (28 Dec 2026, pull request "straddle-reentry-from-high")
 
 - New setting `reentry_drop_pct` (0 = off, as before: re-entry when the price is back at the first sold price). Above 0,

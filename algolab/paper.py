@@ -209,7 +209,7 @@ def catalog() -> list[dict]:
                     **({"built": True} if getattr(cls, "built", False) else {}),
                     "own_stops": own,
                     "params": [{"key": k, "label": p.label, "default": p.default, "type": type(p.default).__name__,
-                                "min": p.min, "choices": p.choices} for k, p in cls.PARAMS.items()]
+                                "min": p.min, "max": p.max, "strict": p.strict, "choices": p.choices} for k, p in cls.PARAMS.items()]
                     + catalog_params(getattr(cls, "RISK_DEFAULTS", None))})
     return out
 
@@ -731,6 +731,8 @@ class Session:
             if r is not None:
                 sl = lv.get("sl")
                 lv["sl"] = r if sl is None else (min(sl, r) if p.qty < 0 else max(sl, r))
+                if lv.get("sl_order"):
+                    lv["sl_order"] = min(lv["sl_order"], r) if p.qty < 0 else max(lv["sl_order"], r)
             if self.mode == "live" and zer.get(c.label):
                 lv["zerodha"] = round(float(zer[c.label]), 2)
             if lv:
@@ -748,7 +750,8 @@ class Session:
             extra = {}
             self._log(f"SL orders for Zerodha not worked out: {type(e).__name__}: {e}")
         for c, p in list(self.broker.positions.items()):
-            sl = (levels.get(c.label) or {}).get("sl") or extra.get(c.label)
+            lv = levels.get(c.label) or {}
+            sl = lv.get("sl_order") or lv.get("sl") or extra.get(c.label)      # sl_order: a trail sent in steps
             if p.qty == 0 or not sl:
                 continue
             try:
@@ -759,6 +762,7 @@ class Session:
     def _log_levels(self, levels: dict) -> None:
         """The activity log says each leg's SL / target when it opens, and each move (a trail)."""
         prev = getattr(self, "_levels_seen", {})
+        levels = {k: dict(v) for k, v in levels.items()}
         for label, lv in levels.items():
             was = prev.get(label)
             parts = [f"SL {lv['sl']:.2f}" if lv.get("sl") else "", f"target {lv['target']:.2f}" if lv.get("target") else "",
@@ -769,6 +773,9 @@ class Session:
                 continue
             for k, name in (("sl", "SL"), ("target", "Target"), ("zerodha", "Zerodha stop")):
                 a, b = was.get(k), lv.get(k)
+                if k == "sl" and a and b and lv.get("sl_order") and lv["sl_order"] == was.get("sl_order"):
+                    lv["sl"] = a            # a trail moving with each tick: logged once per step, not each time
+                    continue
                 if a and b and abs(a - b) >= 0.01:
                     self._log(f"{label}: {name} moved {a:.2f} -> {b:.2f}")
                 elif b and not a:
