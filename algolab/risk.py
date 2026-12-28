@@ -127,6 +127,13 @@ def leg_stop_level(s: dict, qty: int, entry: float, best: float, prev: float | N
     return level
 
 
+def unpriced(ctx) -> list[str]:
+    """Held legs a live Zerodha feed has no quote for now (it then gives a model price): their P&L is not real."""
+    if not getattr(getattr(ctx, "feed", None), "gives_day_ohlc", False):         # only the live Zerodha feed: backtests are as they were
+        return []
+    return [c.label for c in list(ctx.broker.positions) if ctx.feed.quote(c).source != "market"]
+
+
 class RiskManager:
     """Applies the stops each moment, before the strategy acts. `check(ctx)` returns True when the strategy should be
     skipped now (stopped for the day, or after a position stop until the next day)."""
@@ -155,6 +162,8 @@ class RiskManager:
     # ---- one moment --------------------------------------------------------------------
     def check(self, ctx) -> bool:
         if not self.on:
+            return False
+        if unpriced(ctx):            # a model price never sets off a stop, a target or a day limit: wait for the quote
             return False
         today = ctx.now.date().isoformat()
         if today != self.day:

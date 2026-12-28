@@ -392,8 +392,17 @@ class Session:
                 self._tell_strategy()
                 if self.want.get("sync_only"):
                     return self._finish_sync(now)
+            from .risk import unpriced
+            if self.live is not None:
+                gone = unpriced(self.stepper.ctx)
+                if gone:                                 # logged; an alert after FAILING_ALERT_AFTER
+                    self._zerodha_failing("prices", f"no Zerodha price for {', '.join(gone)}: day loss / profit limits "
+                                                    "and Orders & stops wait for it")
+                else:
+                    self._zerodha_ok("prices")
             self.stepper.step(now)
-            if self.live is not None and self.live.daily_loss_limit > 0 and self.feed.bar_closed:
+            if (self.live is not None and self.live.daily_loss_limit > 0 and self.feed.bar_closed
+                    and not unpriced(self.stepper.ctx)):
                 eq = self.stepper.ctx.equity
                 today = now.date().isoformat()
                 if self.day.get("date") != today:
