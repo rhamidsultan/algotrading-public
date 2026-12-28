@@ -49,11 +49,11 @@ class IntradayStrangle(Strategy):
         "offset": Param(0, "Call at ATM + this, put at ATM - this (0 = straddle)", min=0),
         "leg_stop_pct": Param(30.0, "Stop per leg, % above its sold price", min=1.0),
         "trail_from_low": Param(False, "Count the stop from the lowest price since the leg was sold (trails down)"),
-        "sl_order_step": Param(5.0, "Live: with that trail, change the SL order at Zerodha only every this many Rs", min=0.5),
+        "sl_order_step": Param(5.0, "Live: with that trail, change the SL order at Zerodha only every this many Rs", min=0.5, strict=True),
         "trail_to_cost": Param(True, "After one leg stops, move the other leg's stop to its sold price"),
         "reentries": Param(1, "Re-entries per leg a day", min=0),
         "reentry_drop_pct": Param(0.0, "Re-enter when the price is this % below its high since the stop was hit "
-                                       "(0 = back at the first sold price)", min=0.0, max=95.0),
+                                       "(0 = back at the first sold price)", min=0.0, max=95.0, strict=True),
         "day_stop": Param(0.0, "Close for the day at this loss in Rs (0 = off)", min=0.0),
         "day_target": Param(0.0, "Close for the day at this profit in Rs (0 = off)", min=0.0),
         **filter_params(vix_min=10.0, vix_max=25.0, vix_spike=10.0, gap=0.6, ivrv=0.0),
@@ -116,7 +116,7 @@ class IntradayStrangle(Strategy):
 
     def _step_order(self, leg: dict) -> None:
         order = leg.get("order")
-        if not order or leg["stop"] <= order - self.p.sl_order_step + 1e-6:
+        if not order or leg["stop"] <= order - max(0.5, self.p.sl_order_step) + 1e-6:
             leg["order"] = leg["stop"]
 
     def _to_cost(self, ctx, legs: dict, stopped: str) -> None:
@@ -180,6 +180,9 @@ class IntradayStrangle(Strategy):
         for right, leg in legs.items():
             c = self._contract(ctx, leg, right)
             px = ctx.price(c)
+            if (p.trail_from_low or p.reentry_drop_pct > 0) and (
+                    px <= 0 or not getattr(ctx, "real_price", lambda c: True)(c)):
+                continue         # Zerodha gave no quote: a model price never sets a low / high, a stop or a re-entry
             if not leg["open"]:      # the high since its stop was hit (a leg stopped before this was kept: from its stop)
                 leg["high"] = max(leg.get("high") or leg["stop"], px)
             else:

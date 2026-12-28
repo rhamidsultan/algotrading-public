@@ -209,7 +209,7 @@ def catalog() -> list[dict]:
                     **({"built": True} if getattr(cls, "built", False) else {}),
                     "own_stops": own,
                     "params": [{"key": k, "label": p.label, "default": p.default, "type": type(p.default).__name__,
-                                "min": p.min, "choices": p.choices} for k, p in cls.PARAMS.items()]
+                                "min": p.min, "max": p.max, "strict": p.strict, "choices": p.choices} for k, p in cls.PARAMS.items()]
                     + catalog_params(getattr(cls, "RISK_DEFAULTS", None))})
     return out
 

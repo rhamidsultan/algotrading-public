@@ -15,6 +15,7 @@ class Param:
     min: float | None = None
     max: float | None = None
     choices: list | None = None
+    strict: bool = False   # the pages refuse a value outside min / max
 
 
 def parse_time(text: str) -> time:

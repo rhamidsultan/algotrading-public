@@ -10,8 +10,14 @@ Newest information first within each section.
   sold or sold again; it moves down with each new low, never up. 70%: sold 100 -> SL 170; low 80 -> 136; low 50 -> 85.
   With trail-to-cost on too, the lower of the two holds.
 - Live: the engine checks the exact SL at each update. The SL order at Zerodha is moved only once the SL is Rs 5
-  below it (setting `sl_order_step`, 5 by default), so it can sit up to that much above the exact SL. At most 20 changes per order (`FOLLOW_MAX`): once
-  its SL has come down about 20 steps (Rs 100 at 5), the order stays there (one alert) and the engine's SL still applies. `leg_levels` may give `sl_order` beside `sl` for this.
+  below it (setting `sl_order_step`, 5 by default), so it can sit up to that much above the exact SL. At most 20 changes per order (`FOLLOW_MAX`): after
+  15 only moves of 10% or more are sent, after 20 none (one alert); the engine's SL still applies. This holds for every live
+  session's sold legs. Refused changes no longer use up the count (tried again after 10, 20, 40, then 60 s), and the count
+  is kept over a restart.
+- With this or the re-entry % on, a leg is left alone while Zerodha gives no quote for it (the engine's model price never
+  sets a low, a high, a stop or a re-entry); its SL order at Zerodha still protects it.
+- Backtests: a trailed SL set inside a 1-minute bar fills at the SL, not at the bar's open.
+- Reviewed by a separate reviewer agent; its scenarios are `tests/test_straddle_live_sim.py` (simulated Zerodha). `leg_levels` may give `sl_order` beside `sl` for this.
   The activity log shows a trailing SL once per step.
 - With re-entry at the first sold price (`reentry_drop_pct` 0), a leg stopped below that price must first go above it.
 - Not yet backtested on real prices, and not yet seen live.
