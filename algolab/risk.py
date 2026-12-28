@@ -127,6 +127,13 @@ def leg_stop_level(s: dict, qty: int, entry: float, best: float, prev: float | N
     return level
 
 
+def unpriced(ctx) -> list[str]:
+    """Held legs a live Zerodha feed has no quote for now (it then gives a model price): their P&L is not real."""
+    if not getattr(getattr(ctx, "feed", None), "gives_day_ohlc", False):         # only the live Zerodha feed: backtests are as they were
+        return []
+    return [c.label for c in list(ctx.broker.positions) if ctx.feed.quote(c).source != "market"]
+
+
 class RiskManager:
     """Applies the stops each moment, before the strategy acts. `check(ctx)` returns True when the strategy should be
     skipped now (stopped for the day, or after a position stop until the next day)."""
@@ -156,6 +163,10 @@ class RiskManager:
     def check(self, ctx) -> bool:
         if not self.on:
             return False
+        gone = unpriced(ctx)
+        if gone:                     # a model price never sets off a stop, a target or a day limit: wait for the quote
+            self._legs(ctx, ctx.broker.positions, gone)           # the other legs keep their own stops
+            return False
         today = ctx.now.date().isoformat()
         if today != self.day:
             self.day, self.day_start, self.cycles = today, ctx.equity, {}
@@ -176,14 +187,14 @@ class RiskManager:
                 self.paused = today
         return bool(self.paused == today and not ctx.positions)
 
-    def _legs(self, ctx, positions) -> None:
+    def _legs(self, ctx, positions, skip=()) -> None:
         s = self.s
         use = s["leg_stop"] > 0 or s["leg_trail_every"] > 0
         seen = set()
         for c, p in list(positions.items()):
             key = c.label
             seen.add(key)
-            if not use:
+            if not use or key in skip:
                 continue
             px = ctx.price(c)
             if px is None or px <= 0:
