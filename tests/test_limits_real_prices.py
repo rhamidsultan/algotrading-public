@@ -88,3 +88,21 @@ def test_real_prices_still_set_off_the_limits(tmp_path, monkeypatch, px, kw, sai
 def test_the_limit_acts_once_the_quote_is_back(tmp_path, monkeypatch):
     s = _run(tmp_path, monkeypatch, [{}, {"drop": True, "px": 340.0}, {}, {"drop": False}, {}, {}], loss=3000)
     assert not s["positions"] and "Daily loss limit reached" in "\n".join(s["logs"])
+
+
+def test_one_leg_without_a_quote_does_not_hold_back_the_others_stop():
+    from types import SimpleNamespace as N
+
+    from algolab.models import Contract
+    from algolab.risk import RiskManager
+    e = date(2026, 10, 13)
+    ce, pe = Contract("NIFTY", e, 24000, "CE"), Contract("NIFTY", e, 24000, "PE")
+    pos = {c: N(qty=-65, avg_price=100.0, group="g", entry_costs=0.0) for c in (ce, pe)}
+    q = {ce: N(last=165.0, source="market"), pe: N(last=400.0, source="model")}
+    closed = []
+    ctx = N(feed=N(gives_day_ohlc=True, quote=q.get), broker=N(positions=pos, trades=[]), positions=pos, equity=0.0,
+            now=datetime(2026, 10, 7, 10, 0), price=lambda c: q[c].last, log=lambda m: None,
+            close=lambda c, why="": closed.append(c.right))
+    r = RiskManager({"stops": "both", "leg_unit": "pct", "leg_stop": 50, "day_loss": 100})
+    r.check(ctx)
+    assert closed == ["CE"]                          # its real price is past its stop; the PE's model price is not used

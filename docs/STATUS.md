@@ -4,14 +4,6 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
-## Live and paper: money limits wait for a real price (28 Dec 2026, pull request "live-limits-real-prices")
-
-- When Zerodha gives no quote for a held leg, the feed fills in a model price. One such price could close everything for a
-  false "Day profit target" or "Daily loss limit" (found by the reviewer agent in simulation; not known to have happened).
-- Now the daily loss limit and all of Orders & stops (leg, position and day rules) wait until every held leg has a real
-  quote. A live session sends one alert after 2 minutes without one. The SL orders at Zerodha work meanwhile.
-- Not covered: a strategy's own exits still see the model price.
-
 ## intraday_strangle: re-entry % below the high since the stop (28 Dec 2026, pull request "straddle-reentry-from-high")
 
 - New setting `reentry_drop_pct` (0 = off, as before: re-entry when the price is back at the first sold price). Above 0,
@@ -21,6 +13,14 @@ Newest information first within each section.
 - The high counts from the stop (fill or level), is kept over a restart, and each new stop starts a new one. The card's
   note shows the re-entry price and the high. Default 0: no running session changes until its settings are edited.
 - Not yet backtested on real prices, and not yet seen live.
+
+## Live and paper: money limits wait for a real price (28 Dec 2026, pull request "live-limits-real-prices")
+
+- When Zerodha gives no quote for a held leg, the feed fills in a model price. One such price could close everything for a
+  false "Day profit target" or "Daily loss limit" (found by the reviewer agent in simulation; not known to have happened).
+- Now the daily loss limit and the position and day rules of Orders & stops wait until every held leg has a real quote (a
+  leg's own stop there waits only for that leg's). A live session sends one alert after 2 minutes without one. The SL orders at Zerodha work meanwhile.
+- Not covered: a strategy's own exits still see the model price.
 
 ## New strategy: expiry_cheap_strangle, paper only (8 Dec 2026, pull request "expiry-cheap-strangle")
 
