@@ -4,6 +4,16 @@ Update this in every pull request that changes what is live, data coverage or wo
 Newest information first within each section.
 
 
+## intraday_strangle: re-entry % below the high since the stop (28 Dec 2026, pull request "straddle-reentry-from-high")
+
+- New setting `reentry_drop_pct` (0 = off, as before: re-entry when the price is back at the first sold price). Above 0,
+  a stopped leg is sold again when its price is that % below the highest price it touched since its stop was hit.
+  Example at 20%: sold 100, SL 170 hit, high 200 -> sold again at 160; a high of 220 first -> 176. The new SL is
+  `leg_stop_pct` above the new sold price. `reentries`, `last_entry_time` and trail-to-cost work as before.
+- The high counts from the stop (fill or level), is kept over a restart, and each new stop starts a new one. The card's
+  note shows the re-entry price and the high. Default 0: no running session changes until its settings are edited.
+- Not yet backtested on real prices, and not yet seen live.
+
 ## New strategy: expiry_cheap_strangle, paper only (8 Dec 2026, pull request "expiry-cheap-strangle")
 
 - Expiry days only (nearest listed expiry = today). At 14:45 IST sells the OTM call and put priced just under Rs 20
