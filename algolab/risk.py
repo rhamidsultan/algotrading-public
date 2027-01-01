@@ -18,6 +18,9 @@ Settings (a dict, saved with each session, backtest and sweep; every value 0 = o
     cycle_target       close the cycle at this profit
     cycle_lock_after   profit lock: once the cycle has made this much…
     cycle_giveback     …close it if it gives back this much from its best
+  Both targets (cycle_target, day_profit) count what closing now would leave: the prices the legs can be closed at and
+  the exit charges, held for 2 seconds on second-by-second feeds (Context.closing_pnl, target_held). Losses and the
+  profit lock are measured at the last prices.
   Day, in Rs (the account's change since the day's first price)
     day_loss, day_profit   close everything and stop for the day
   reenter_after_stop   after a cycle stop, the strategy may open a new cycle the same day (day limits always end the day)
@@ -145,6 +148,7 @@ class RiskManager:
         self.cycles: dict = {}        # group -> best P&L
         self.day = ""
         self.day_start = None
+        self.reached: dict = {}       # target -> since when it is reached (not kept over a restart)
         self.paused = ""              # a date: the strategy rests (flat) until the next day
 
     def get_state(self) -> dict:
@@ -178,14 +182,29 @@ class RiskManager:
         s = self.s
         if (s["day_loss"] > 0 or s["day_profit"] > 0) and self.day_start is not None:
             day = ctx.equity - self.day_start
+            gain = None
+            if s["day_profit"] > 0:
+                left = ctx.closing_pnl()
+                gain = None if left is None else ctx.broker.capital + ctx.net_realized + left - self.day_start
+            won = s["day_profit"] > 0 and ctx.target_held(self.reached, "day", gain is not None and gain >= s["day_profit"])
             hit = ("Day loss limit" if s["day_loss"] > 0 and day <= -s["day_loss"] else
-                   "Day profit target" if s["day_profit"] > 0 and day >= s["day_profit"] else "")
+                   "Day profit target" if won else "")
             if hit and self.paused != today:
                 if ctx.positions:
-                    ctx.close_all(f"{hit}: Rs {day:,.0f} today")
+                    self._close(ctx, list(ctx.positions), f"{hit}: Rs {day:,.0f} today")
                 ctx.log(f"{hit} reached (Rs {day:,.0f}): no new trades until tomorrow")
                 self.paused = today
         return bool(self.paused == today and not ctx.positions)
+
+    @staticmethod
+    def _close(ctx, contracts, reason: str) -> None:
+        """Sold legs first, live all at the same time; then the bought ones (a hedge stays until its short is closed)."""
+        pos = ctx.positions
+        short = [c for c in contracts if pos[c].qty < 0]
+        bought = [c for c in contracts if pos[c].qty > 0]
+        ctx.close_together(short, reason)
+        for c in bought:
+            ctx.close(c, reason)
 
     def _legs(self, ctx, positions, skip=()) -> None:
         s = self.s
@@ -227,18 +246,20 @@ class RiskManager:
         for g in groups:
             open_pnl = sum((ctx.price(c) - p.avg_price) * p.qty - p.entry_costs for c, p in b.positions.items() if p.group == g)
             booked = sum(t.net_pnl for t in b.trades if t.group == g)
+            entry_costs = sum(p.entry_costs for p in b.positions.values() if p.group == g)
             pnl = open_pnl + booked
             best = max(self.cycles.get(g, pnl), pnl)
             self.cycles[g] = best
+            left = ctx.closing_pnl(g) if s["cycle_target"] > 0 else None
+            won = s["cycle_target"] > 0 and ctx.target_held(self.reached, f"cycle {g}", left is not None and
+                                                           booked - entry_costs + left >= s["cycle_target"])
             why = ("Position loss limit" if s["cycle_loss"] > 0 and pnl <= -s["cycle_loss"] else
-                   "Position target" if s["cycle_target"] > 0 and pnl >= s["cycle_target"] else
+                   "Position target" if won else
                    "Profit lock" if s["cycle_lock_after"] > 0 and s["cycle_giveback"] > 0 and best >= s["cycle_lock_after"]
                    and pnl <= best - s["cycle_giveback"] else "")
             if not why:
                 continue
-            for c, p in list(b.positions.items()):
-                if p.group == g:
-                    ctx.close(c, f"{why}: Rs {pnl:,.0f} (best Rs {best:,.0f})")
+            self._close(ctx, [c for c, p in b.positions.items() if p.group == g], f"{why}: Rs {pnl:,.0f} (best Rs {best:,.0f})")
             self.cycles.pop(g, None)
             if not s["reenter_after_stop"]:
                 self.paused = ctx.now.date().isoformat()

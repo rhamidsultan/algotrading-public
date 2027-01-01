@@ -182,9 +182,17 @@ def snap(ctx, expiry: date, right: str, strike: float, direction: int = 0) -> in
 
 
 def close_shorts_first(ctx, reason: str, group: str | None = None) -> None:
-    """Buy back short legs before selling long ones (a hedge is never removed while its short is open)."""
-    for c, pos in sorted(list(ctx.positions.items()), key=lambda kv: kv[1].qty > 0):
-        if group is None or pos.group == group:
+    """Buy back short legs before selling long ones (a hedge is never removed while its short is open). Live, several
+    short legs are bought back at the same time (Context.close_together)."""
+    legs = [(c, pos.qty) for c, pos in ctx.positions.items() if group is None or pos.group == group]
+    shorts = [c for c, qty in legs if qty < 0]
+    if len(shorts) > 1 and hasattr(ctx, "close_together"):
+        ctx.close_together(shorts, reason)
+    else:
+        for c in shorts:
+            ctx.close(c, reason)
+    for c, qty in legs:
+        if qty > 0:
             ctx.close(c, reason)
 
 

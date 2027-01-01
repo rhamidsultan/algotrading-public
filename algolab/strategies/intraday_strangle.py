@@ -19,7 +19,9 @@ days, which the filters try to sit out.
              price it touched since the stop was hit, instead: sold 100, stopped at 170, high 200, 20% ->
              sold again at 160; a new high of 220 first moves that to 176. The new stop is `leg_stop_pct` %
              above the new sold price.
-  Day limits `day_stop` / `day_target` in Rs close everything for the day (0 = off).
+  Day limits `day_stop` / `day_target` in Rs close everything for the day (0 = off). The target is measured at the
+             prices the legs can be closed at now and after the exit charges, and must hold for 2 seconds (live,
+             paper and 1-second backtests), so one odd trade cannot set it off.
   Exit       everything at `exit_time`.
 """
 from __future__ import annotations
@@ -64,6 +66,7 @@ class IntradayStrangle(Strategy):
         self.day: dict | None = None    # today's plan: legs, stops, start of day account
         self.count = 0
         self.regime = RegimeFilter()
+        self._target_since: dict = {}   # since when the day target is reached (not kept over a restart)
 
     def get_state(self) -> dict:
         return {"day": self.day, "count": self.count, "regime": self.regime.get_state()}
@@ -89,6 +92,9 @@ class IntradayStrangle(Strategy):
             out["stop"] = -self.p.day_stop
         if self.p.day_target > 0:
             out["target"] = self.p.day_target
+            now = self._at_exit(ctx) if ctx.positions else None
+            if now is not None:
+                out["note"] += f"; if closed now Rs {now:,.0f} after charges (the target counts this)"
         return out
 
     def on_outside_close(self, ctx, contract, qty) -> None:
@@ -174,7 +180,7 @@ class IntradayStrangle(Strategy):
         pnl = ctx.net_realized - d["start_realized"] + ctx.unrealized
         if p.day_stop > 0 and pnl <= -p.day_stop:
             return self._close_day(ctx, f"Day loss limit Rs {p.day_stop:,.0f}")
-        if p.day_target > 0 and pnl >= p.day_target:
+        if p.day_target > 0 and self._target_reached(ctx):
             return self._close_day(ctx, f"Day target Rs {p.day_target:,.0f}")
         legs = d["legs"]
         for right, leg in legs.items():
@@ -274,6 +280,15 @@ class IntradayStrangle(Strategy):
                     "start_realized": start}
         ctx.log(f"Day {group}: sold {strikes['CE']} CE at {legs['CE']['sold']:.2f} and {strikes['PE']} PE at "
                 f"{legs['PE']['sold']:.2f} (NIFTY {ctx.spot:,.0f}, VIX {ctx.vix or 0:.1f})")
+
+    def _at_exit(self, ctx) -> float | None:
+        """The day's P&L if everything were closed now, after the exit charges."""
+        left = ctx.closing_pnl()
+        return None if left is None else ctx.net_realized - self.day["start_realized"] + left
+
+    def _target_reached(self, ctx) -> bool:
+        now = self._at_exit(ctx)
+        return ctx.target_held(self._target_since, "day", now is not None and now >= self.p.day_target)
 
     def _close_day(self, ctx, reason: str) -> None:
         d = self.day

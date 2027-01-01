@@ -371,6 +371,7 @@ class KiteFeed(Feed):
     not delivered yet are fetched with a quote request. Whenever the stream is not healthy the feed
     polls quotes every `paper.live_poll_seconds` (2 s) as before, so a dropped connection never
     stops trading. Once a minute the stream is cross-checked against a quote request."""
+    second_steps = True     # moves second by second: profit targets must hold (Context.target_held)
     live_prices = True      # a quote that is not "market" is a stand-in for one Zerodha did not give (Context.real_price)
 
     gives_day_ohlc = True    # every quote carries the contract's open and high so far today

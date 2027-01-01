@@ -207,6 +207,7 @@ def _describe_partial(spot) -> str:
 
 
 class Sec1Feed(Feed):
+    second_steps = True      # as the live feed: profit targets must hold (Context.target_held)
     gives_day_ohlc = True
 
     def __init__(self, cfg: dict, days: list[date], root: Path | None = None, store: OptionStore | None = None,
