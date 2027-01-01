@@ -128,3 +128,4 @@ Dated, newest first. One line each; link the pull request when there is one.
 - 2026-12-07 — Days of 1-second bars kept on the server: any number (no 30-day cap); only the free-disk check stays (Hamid).
 - 2026-12-28 — Intraday straddle / strangle: a stopped leg re-enters a set % below its high since the stop, not at the original sold price; its new SL is the leg stop % from the re-entry price (Hamid).
 - 2026-12-28 — Intraday straddle / strangle: the leg SL % counts from the lowest price since the entry or re-entry, once the price goes below it and its order at Zerodha is changed only every Rs 5, a setting (Hamid).
+- 2027-01-01 — Intraday straddle: with NIFTY about halfway between two strikes, sell the strike whose call and put premiums are closest (Hamid). A setting in points from halfway, off by default (Claude): a wide zone tested worse on 509 days.

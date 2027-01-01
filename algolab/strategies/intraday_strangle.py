@@ -6,6 +6,8 @@ days, which the filters try to sit out.
   Entry      at `entry_time`, filters permitting (VIX band, no VIX jump, NIFTY not far from
              yesterday's close, no scheduled event today): sell the call at ATM + `offset` and the
              put at ATM - `offset` (0 = straddle) on the nearest expiry at least `min_dte` days away.
+             Straddle only: with NIFTY within `strike_tie_points` of halfway between two strikes, the one of
+             the two whose call and put premiums are closest is sold, instead of the nearer one (0 = off).
   Leg stops  each leg is bought back if it rises `leg_stop_pct` % above its sold price. With
              `trail_to_cost`, once one leg has stopped out the other leg's stop moves to its sold
              price (the day can then only lose the first stop). With `trail_from_low` the stop is
@@ -26,6 +28,7 @@ days, which the filters try to sit out.
 """
 from __future__ import annotations
 
+import math
 from datetime import date
 
 from ..strategy import Param, Strategy, parse_time
@@ -49,6 +52,9 @@ class IntradayStrangle(Strategy):
         "exit_time": Param("15:15", "Square-off time (IST, HH:MM)"),
         "min_dte": Param(0, "Nearest expiry at least this many days away (1 = skip expiry day)", min=0),
         "offset": Param(0, "Call at ATM + this, put at ATM - this (0 = straddle)", min=0),
+        "strike_tie_points": Param(0.0, "Straddle: with NIFTY this close (points) to halfway between two strikes, sell the "
+                                        "one whose call and put premiums are closest (0 = always the nearest)",
+                                   min=0.0, max=25.0, strict=True),
         "leg_stop_pct": Param(30.0, "Stop per leg, % above its sold price", min=1.0),
         "trail_from_low": Param(False, "Count the stop from the lowest price since the leg was sold (trails down)"),
         "sl_order_step": Param(5.0, "Live: with that trail, change the SL order at Zerodha only every this many Rs", min=0.5, strict=True),
@@ -256,6 +262,37 @@ class IntradayStrangle(Strategy):
             return why
         return None
 
+    def _straddle_strike(self, ctx, expiry) -> int:
+        """The ATM strike. For a straddle with NIFTY within strike_tie_points of halfway between two strikes: of these
+        two, the one whose call and put premiums are closest. The nearest one as before if a price is missing (or is
+        not Zerodha's own) or the two are equally close."""
+        atm, p, step = ctx.atm_strike(), self.p, ctx.strike_step
+        lower = math.floor(ctx.spot / step) * step
+        if p.strike_tie_points <= 0 or p.offset != 0 or abs(ctx.spot - lower - step / 2) > p.strike_tie_points + 1e-9:
+            return atm
+        pair = [int(lower), int(lower + step)]
+        legs = {(k, r): ctx.option(expiry, k, r) for k in pair for r in ("CE", "PE")}
+        for r in ("CE", "PE"):
+            listed = ctx.listed_strikes(expiry, r)
+            if listed and not all(k in listed for k in pair):
+                return atm
+        quotes = ctx.quotes(list(legs.values()))         # all four in one request on a live feed
+        px = {}
+        for key, c in legs.items():
+            q = quotes.get(c)
+            last = q.last if q is not None else None
+            v = (q.bid + q.ask) / 2 if q is not None and q.bid and q.ask else last
+            if v is None or not v > 0 or not ctx.real_price(c):
+                ctx.log(f"NIFTY {ctx.spot:,.2f} is about halfway between {pair[0]} and {pair[1]}, but {key[0]} {key[1]} has "
+                        f"no price: the nearest strike {atm} is used")
+                return atm
+            px[key] = v
+        gap = {k: round(abs(px[k, "CE"] - px[k, "PE"]), 2) for k in pair}
+        best = min(pair, key=lambda k: (gap[k], k != atm))
+        ctx.log(f"NIFTY {ctx.spot:,.2f} is about halfway between {pair[0]} and {pair[1]}: {best} sold, its premiums are closest ("
+                + "; ".join(f"{k} CE {px[k, 'CE']:.2f} / PE {px[k, 'PE']:.2f}, {gap[k]:.2f} apart" for k in pair) + ")")
+        return best
+
     def _start_day(self, ctx, today: str) -> None:
         p = self.p
         why = self.regime.check(ctx, p, until=ctx.now.date())
@@ -266,7 +303,7 @@ class IntradayStrangle(Strategy):
         expiry = ctx.pick_expiry(p.min_dte)
         if expiry is None:
             return
-        atm = ctx.atm_strike()
+        atm = self._straddle_strike(ctx, expiry)
         strikes = {"CE": snap(ctx, expiry, "CE", atm + p.offset, +1), "PE": snap(ctx, expiry, "PE", atm - p.offset, -1)}
         self.count += 1
         group = f"{self.count:03d} | {ctx.now:%d %b %y}"
