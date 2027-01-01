@@ -59,6 +59,10 @@ class _Ctx:
         for c in list(self.broker.positions):
             self.close(c, reason)
 
+    def close_together(self, contracts, reason=""):
+        for c in contracts:
+            self.close(c, reason)
+
     def log(self, m):
         self.logs.append(m)
 

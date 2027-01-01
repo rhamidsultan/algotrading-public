@@ -123,6 +123,7 @@ Dated, newest first. One line each; link the pull request when there is one.
 - 2026-11-29 — One backtest on up to 4 data sets at once, compared day by day; the Mac helper runs 2 jobs at once (plan step 7, Hamid).
 - 2026-11-29 — Sweeps on several data sets: Results says whether the best settings agree, and whether each set's best is in the others' top 3 (plan step 8, Hamid).
 - 2026-11-30 — Live: each sold leg's actual SL is placed as its stop order at Zerodha and modified whenever the SL moves; its fill is the leg's normal stop exit; SL placed / moved / hit are notified (Hamid).
+- 2027-01-01 — Profit targets are measured at the prices the legs can be closed at, after exit charges, held 2 seconds; live exits send both legs together (Hamid, after the false target exit of 1 Jan).
 - 2026-11-30 — SL orders at Zerodha for the other live strategies: spreads with a whole-position stop get an estimated SL per sold leg (may exit early); straddle_trend_switch's trailing stop on bought legs goes to Zerodha as a SL SELL (Hamid).
 - 2026-12-07 — Days of 1-second bars kept on the server: any number (no 30-day cap); only the free-disk check stays (Hamid).
 - 2026-12-28 — Intraday straddle / strangle: a stopped leg re-enters a set % below its high since the stop, not at the original sold price; its new SL is the leg stop % from the re-entry price (Hamid).

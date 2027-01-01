@@ -148,6 +148,27 @@ class Context:
         for c in list(self.broker.positions):
             self.close(c, reason)
 
+    def close_together(self, contracts, reason: str = "") -> list:
+        """Close several legs at the same moment. Backtests and paper: one by one, exactly like close(). A live session
+        sends all the orders at once (broker.execute_many, as for entries), so the second leg does not wait, unpriced,
+        until the first has filled. Returns the fills in the same order (None for a leg that is not held)."""
+        contracts = [c for c in dict.fromkeys(contracts) if c in self.broker.positions]
+        many = getattr(self.broker, "execute_many", None)
+        if many is None or len(contracts) < 2:
+            return [self.close(c, reason) for c in contracts]
+        items, notes = [], []
+        for c in contracts:
+            pos = self.broker.positions[c]
+            notes.append(self._why(c, False, reason))
+            items.append((c, "SELL" if pos.qty > 0 else "BUY", abs(pos.qty), self.feed.quote(c), reason, pos.group))
+        fills = many(self.now, items)
+        for (c, side, qty, _q, _r, _g), fill, note in zip(items, fills, notes):
+            if fill is not None:
+                if not fill.note:
+                    fill.note = note
+                self.log(f"{fill.side} {fill.qty} {c.label} @ {fill.price:.2f}" + (f" ({reason})" if reason else ""))
+        return fills
+
     def open_legs(self, legs: list) -> list:
         """Open several legs of one entry together: legs = [(contract, "BUY" | "SELL", lots, reason, group), ...].
         Backtests and paper take them one by one, exactly like separate buy()/sell() calls. A live session
@@ -345,6 +366,35 @@ class Context:
     @property
     def unrealized(self) -> float:
         return self.broker.unrealized(self.feed.quote)
+
+    def closing_pnl(self, group: str | None = None) -> float | None:
+        """What the open legs (of one group, or all) would book if closed now: at the best ask to buy back / bid to sell,
+        less the charges of these exit orders. Entry charges are not in it (they are booked already). None when a live
+        feed has no Zerodha price for a leg: profit targets then wait."""
+        out = 0.0
+        for c, p in self.broker.positions.items():
+            if group is not None and p.group != group:
+                continue
+            if not self.real_price(c):
+                return None
+            side = "BUY" if p.qty < 0 else "SELL"
+            px = self.fill_price(c, side)
+            if not px == px:
+                return None
+            out += (px - p.avg_price) * p.qty - self.broker.schedule.at(self.now).order_cost(side, px * abs(p.qty))
+        return out
+
+    TARGET_HOLD_SECONDS = 2.0
+
+    def target_held(self, since: dict, key: str, reached: bool) -> bool:
+        """A profit target counts once it has been reached for TARGET_HOLD_SECONDS without a break, on feeds that move
+        second by second (one odd trade cannot set it off); at once on minute bars. since: the caller's {key: time}."""
+        if not reached:
+            since.pop(key, None)
+            return False
+        if not getattr(self.feed, "second_steps", False):
+            return True
+        return (self.now - since.setdefault(key, self.now)).total_seconds() >= self.TARGET_HOLD_SECONDS
 
     @property
     def equity(self) -> float:
